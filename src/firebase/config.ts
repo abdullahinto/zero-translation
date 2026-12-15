@@ -11,12 +11,12 @@
 export const ALLOWED_EMAIL = 'abdullahambalvi52@gmail.com';
 
 export const firebaseConfig = {
-  apiKey: 'REPLACE_WITH_YOUR_FIREBASE_API_KEY',
-  authDomain: 'REPLACE_WITH_YOUR_PROJECT_ID.firebaseapp.com',
-  projectId: 'REPLACE_WITH_YOUR_PROJECT_ID',
-  storageBucket: 'REPLACE_WITH_YOUR_PROJECT_ID.firebasestorage.app',
-  messagingSenderId: 'REPLACE_WITH_YOUR_MESSAGING_SENDER_ID',
-  appId: 'REPLACE_WITH_YOUR_APP_ID',
+  apiKey: "AIzaSyBcX9tKT0cV0hdOeIQd3XDhoXwT22x32sU",
+  authDomain: "icp-tracker.firebaseapp.com",
+  projectId: "icp-tracker",
+  storageBucket: "icp-tracker.firebasestorage.app",
+  messagingSenderId: "375532285934",
+  appId: "1:375532285934:web:aed16af76ee0a39555e8ff"
 };
 
 export function isFirebaseConfigured(): boolean {
