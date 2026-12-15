@@ -31,6 +31,25 @@ import { TodayScreen } from './screens/TodayScreen';
 
 type NavTab = 'today' | 'map' | 'settings';
 
+const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email == '${ALLOWED_EMAIL}';
+    }
+
+    match /users/{uid}/{document=**} {
+      allow read, write: if isOwner(uid);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}`;
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -51,6 +70,7 @@ export default function App() {
   const [startingBlockId, setStartingBlockId] = useState<DailyBlockId | null>(null);
   const [completingBlock, setCompletingBlock] = useState(false);
   const [acknowledgingReset, setAcknowledgingReset] = useState(false);
+  const [copiedRules, setCopiedRules] = useState(false);
 
   const todayKey = useMemo(
     () => getEffectiveDayKey(settings.testMode, settings.fakeDayKey),
@@ -367,13 +387,67 @@ export default function App() {
         {spaceError && (
           <div
             role="alert"
-            className="mb-6 rounded-lg border border-red-500/40 bg-red-950/30 px-4 py-3 text-sm text-red-300"
+            className="mb-6 rounded-lg border border-red-500/40 bg-red-950/30 p-5 text-sm text-red-200"
           >
-            {spaceError}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="font-medium text-red-300">{spaceError}</p>
+              <button
+                type="button"
+                disabled={loadingSpace}
+                onClick={() => void syncTrainingState(scope, todayKey)}
+                className="min-h-[36px] rounded-md border border-red-400/40 bg-red-500/15 px-3.5 text-xs font-semibold text-red-100 hover:bg-red-500/25 disabled:opacity-50 whitespace-nowrap"
+              >
+                {loadingSpace ? 'Retrying...' : 'Retry connection'}
+              </button>
+            </div>
+
+            {spaceError.toLowerCase().includes('permission') && (
+              <div className="mt-4 border-t border-red-500/25 pt-4 text-xs text-slate-300 space-y-3">
+                <p>
+                  Your Firebase project&apos;s Firestore security rules are blocking access. Open{' '}
+                  <span className="text-slate-100 font-medium">
+                    Firebase Console → Firestore Database → Rules
+                  </span>
+                  , paste the rules below, click <span className="text-slate-100 font-medium">Publish</span>, then click Retry.
+                </p>
+                <div className="relative">
+                  <pre className="overflow-x-auto rounded-md border border-slate-800 bg-[#0A0F19] p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
+                    {FIRESTORE_RULES_SNIPPET}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(FIRESTORE_RULES_SNIPPET);
+                        setCopiedRules(true);
+                        window.setTimeout(() => setCopiedRules(false), 2000);
+                      } catch {
+                        // ignore clipboard errors
+                      }
+                    }}
+                    className="mt-2 min-h-[36px] rounded-md border border-slate-700 bg-[#111824] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-amber-500/60 hover:text-amber-300"
+                  >
+                    {copiedRules ? 'Copied rules' : 'Copy Firestore rules'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {loadingSpace && !userState ? (
+        {activeTab === 'settings' && !activeBlockSpec ? (
+          <SettingsScreen
+            userEmail={user.email ?? ALLOWED_EMAIL}
+            scope={scope}
+            settings={settings}
+            state={userState}
+            todayKey={todayKey}
+            errorCount={errorCount}
+            onUpdateSettings={handleUpdateSettings}
+            onRefreshState={() => syncTrainingState(scope, todayKey)}
+            onSignOut={handleSignOut}
+          />
+        ) : loadingSpace && !userState ? (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             <div className="lg:col-span-5 h-72 rounded-lg border border-slate-800 bg-[#111824]/60 animate-pulse" />
             <div className="lg:col-span-7 h-96 rounded-lg border border-slate-800 bg-[#111824]/60 animate-pulse" />
@@ -395,23 +469,11 @@ export default function App() {
               startingBlockId={startingBlockId}
               onStartBlock={handleStartBlock}
             />
-          ) : activeTab === 'map' ? (
+          ) : (
             <ProgramMapScreen
               state={userState}
               attemptDays={attemptDays}
               todayKey={todayKey}
-            />
-          ) : (
-            <SettingsScreen
-              userEmail={user.email ?? ALLOWED_EMAIL}
-              scope={scope}
-              settings={settings}
-              state={userState}
-              todayKey={todayKey}
-              errorCount={errorCount}
-              onUpdateSettings={handleUpdateSettings}
-              onRefreshState={() => syncTrainingState(scope, todayKey)}
-              onSignOut={handleSignOut}
             />
           )
         ) : null}

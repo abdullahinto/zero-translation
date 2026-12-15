@@ -31,7 +31,7 @@ interface SettingsScreenProps {
   userEmail: string;
   scope: RepoScope;
   settings: AppSettings;
-  state: UserStateDoc;
+  state: UserStateDoc | null;
   todayKey: string;
   errorCount: number;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
@@ -176,8 +176,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         explanation: 'Direct Urdu calque of "shuru karna"; use "start" or "get started".',
         source: 'writing',
         submissionId: null,
-        programDay: state.currentProgramDay,
-        attempt: state.attempt,
+        programDay: state?.currentProgramDay ?? 1,
+        attempt: state?.attempt ?? 1,
         createdAt: Date.now(),
         status: 'open',
         correctDays: [],
@@ -419,13 +419,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   <div>
                     <dt className="text-slate-400">Active Day / Attempt</dt>
                     <dd className="mt-0.5 font-mono tabular-nums text-slate-100">
-                      Day {state.currentProgramDay} · #{state.attempt}
+                      {state ? `Day ${state.currentProgramDay} · #${state.attempt}` : '—'}
                     </dd>
                   </div>
                   <div>
                     <dt className="text-slate-400">Misses / Error Log</dt>
                     <dd className="mt-0.5 font-mono tabular-nums text-slate-100">
-                      {state.missesThisAttempt}/3 · {errorCount} errors
+                      {state ? `${state.missesThisAttempt}/3 · ${errorCount} errors` : '—'}
                     </dd>
                   </div>
                 </dl>

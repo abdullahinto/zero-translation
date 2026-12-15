@@ -4,8 +4,7 @@ service cloud.firestore {
     function isOwner(uid) {
       return request.auth != null
         && request.auth.uid == uid
-        && request.auth.token.email == 'abdullahambalvi52@gmail.com'
-        && request.auth.token.email_verified == true;
+        && request.auth.token.email == 'abdullahambalvi52@gmail.com';
     }
 
     match /users/{uid}/{document=**} {
