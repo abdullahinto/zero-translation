@@ -1,0 +1,337 @@
+// ============================================================================
+// Seed Data Types (matching src/data/seed.json)
+// ============================================================================
+
+export type MilestoneType = 'weekly_mock' | 'ibex_walk_in' | 'full_retest';
+
+export interface Milestone {
+  day: number;
+  type: MilestoneType;
+}
+
+export interface SeedProfile {
+  name: string;
+  l1: string;
+  targetVariety: string;
+  timezone: string;
+  dayBoundaryHour: number;
+  sprintStartDate: string;
+  programLengthDays: number;
+  sprintLengthDays: number;
+  dailyWritingMinutes: number;
+  dailySpeakingMinutes: number;
+  goals: string[];
+  milestones: Milestone[];
+}
+
+export interface BaselineScores {
+  reading: [string, number];
+  vocabReceptive: [string, number];
+  vocabProductive: [string, number];
+  grammar: [string, number];
+  writingProfessional: [string, number];
+  writingArgument: [string, number];
+  speakingFluency: [string, number];
+  speakingAccuracy: [string, number];
+  speakingStructure: [string, number];
+  register: [string, number];
+  thinkingInEnglish: [string, number];
+}
+
+export interface SeedBaseline {
+  date: string;
+  chatgptExam: {
+    overall: string;
+    receptive: string;
+    productive: string;
+    scores: BaselineScores;
+    metrics: {
+      rapidWriteWpm: number;
+      essayErrorsPer100Words: number;
+      fillersPerMinute: number;
+      retellRecallPct: number;
+      grammarErrorCorrection: string;
+      productiveVocab: string;
+      collocations: string;
+    };
+  };
+  efset: {
+    overall: [number, string];
+    reading: [number, string];
+    listening: [number, string];
+    writing: [number, string];
+    speaking: [number, string];
+  };
+  pronunciation: string[];
+  day30Targets: {
+    errorsPer100Words: number;
+    articleErrorsPer100Words: number;
+    fillersPerMinute: number;
+    rapidWriteWpm: number;
+  };
+}
+
+export type ErrorTypeId =
+  | 'articles'
+  | 'calques'
+  | 'prepositions'
+  | 'tense_aspect'
+  | 'word_choice'
+  | 'collocations'
+  | 'word_order'
+  | 'sv_agreement'
+  | 'mechanics'
+  | 'register_tone'
+  | 'self_undermining'
+  | 'disfluency';
+
+export interface ErrorTypeDef {
+  id: ErrorTypeId;
+  label: string;
+  l1Transfer: boolean;
+  priority: number;
+  speakingOnly?: boolean;
+  description: string;
+  examples: [string, string][];
+}
+
+export interface FrameworkDef {
+  id: string;
+  name: string;
+  parts: string[];
+  useFor: string;
+}
+
+export interface SeedStory {
+  id: string;
+  title: string;
+  type: string;
+  facts: string[];
+  star: {
+    S: string;
+    T: string;
+    A: string;
+    R: string;
+  };
+}
+
+export type DailyBlockId =
+  | 'flow'
+  | 'gym'
+  | 'vocab'
+  | 'main'
+  | 'speaking_import'
+  | 'close'
+  | 'mock';
+
+export interface DailyBlockDef {
+  id: DailyBlockId;
+  name: string;
+  minutes: number;
+}
+
+export interface SprintWeekDef {
+  week: number;
+  days: [number, number];
+  theme: string;
+  focusErrors: string[];
+  mainTasks: string[];
+}
+
+export type PhaseName = 'Sprint' | 'Fluency Engine' | 'Polish';
+
+export interface PhaseDef {
+  phase: PhaseName;
+  days: [number, number];
+  source: string;
+  mainTaskRotation?: string[];
+}
+
+export interface SeedCurriculum {
+  dailyBlocks: DailyBlockDef[];
+  sprintWeeks: SprintWeekDef[];
+  phases: PhaseDef[];
+}
+
+export interface CalqueItem {
+  id: string;
+  wrong: string;
+  right: string;
+  why: string;
+}
+
+export interface VocabItem {
+  id: string;
+  p: string;
+  r: 'everyday' | 'professional' | 'advanced';
+  m: string;
+  ex: string;
+  ch: number;
+  th: string;
+  note?: string;
+  cat?: string;
+  priority?: boolean;
+}
+
+export interface SeedData {
+  version: number;
+  profile: SeedProfile;
+  baseline: SeedBaseline;
+  errorTypes: ErrorTypeDef[];
+  personalCalques: [string, string][];
+  frameworks: FrameworkDef[];
+  stories: SeedStory[];
+  storyFramingRule: string;
+  ibexQuestions: string[];
+  curriculum: SeedCurriculum;
+  calqueBank: CalqueItem[];
+  vocab: VocabItem[];
+}
+
+// ============================================================================
+// Firestore Document Models (under users/{uid}/ or users/{uid}/test/sandbox/)
+// ============================================================================
+
+export interface UserProfileDoc extends SeedProfile {
+  attempt: number;
+  createdAt: number; // epoch ms
+}
+
+export interface MissLogEntry {
+  dayKey: string;
+  programDay: number;
+}
+
+export interface PendingResetNotice {
+  kind: 'sprint' | 'phase';
+  phaseName: PhaseName;
+  attempt: number;
+  restartDay: number;
+  misses: number;
+  triggeredOnDayKey: string;
+}
+
+export interface UserStateDoc {
+  currentProgramDay: number; // 1..90
+  attempt: number; // starts at 1
+  streak: number;
+  longestStreak: number;
+  missesThisAttempt: number;
+  missLog: MissLogEntry[];
+  lastEvaluatedDayKey: string; // YYYY-MM-DD in Asia/Karachi (05:00 boundary)
+  backlog: number[]; // remaining program days required today (empty if normal single-day or done)
+  requiredToday: number[]; // snapshot of program days required on lastEvaluatedDayKey (length 1 or 2)
+  completedToday: number[]; // program days completed on lastEvaluatedDayKey
+  dayQuotaCompletedOn: string | null; // dayKey when all requiredToday were completed
+  pendingResetNotice: PendingResetNotice | null;
+}
+
+export type BlockStatus = 'locked' | 'ready' | 'in_progress' | 'done' | 'not_built';
+
+export interface BlockState {
+  status: BlockStatus;
+  startedAt: number | null;
+  completedAt: number | null;
+  resultRef: string | null;
+}
+
+export interface ProgramDayDoc {
+  programDay: number;
+  attempt: number;
+  phase: PhaseName;
+  mainTaskType: string;
+  isDoubleLoad: boolean;
+  blocks: Record<string, BlockState>;
+  startedDayKey: string | null;
+  completedDayKey: string | null;
+}
+
+export interface SubmissionDoc {
+  id?: string;
+  kind: string;
+  programDay: number;
+  attempt: number;
+  prompt: Record<string, unknown>;
+  text: string;
+  startedAt: number;
+  submittedAt: number;
+  timeLimitSec: number;
+  wordCount: number;
+  wpm: number;
+  diagnosis: Record<string, unknown> | null;
+  rewrite: string | null;
+  nativeVersion: string | null;
+  score: number | null;
+}
+
+export interface ErrorLogDoc {
+  id?: string;
+  type: ErrorTypeId;
+  original: string;
+  corrected: string;
+  explanation: string;
+  source: 'writing' | 'speaking' | 'gym';
+  submissionId: string | null;
+  programDay: number;
+  attempt?: number;
+  createdAt: number;
+  status: 'open' | 'practicing' | 'resolved';
+  correctDays: string[];
+  lastDrilledAt: number | null;
+  nextDueAt: number | null;
+}
+
+export interface VocabUseEntry {
+  dayKey: string;
+  sentence: string;
+  prompted: boolean;
+  correct: boolean;
+}
+
+export interface VocabProgressDoc {
+  status: 'new' | 'learning' | 'practicing' | 'owned';
+  uses: VocabUseEntry[];
+  nextDueAt: number | null;
+  introducedDayKey: string;
+}
+
+export interface StoryDraftEntry {
+  text: string;
+  submissionId: string;
+  score: number | null;
+}
+
+export interface StoryDoc {
+  id: string;
+  title: string;
+  type: string;
+  facts: string[];
+  star: {
+    S: string;
+    T: string;
+    A: string;
+    R: string;
+  };
+  drafts: StoryDraftEntry[];
+  finalText: string;
+}
+
+export interface SpeakingLogDoc {
+  id?: string;
+  dayKey: string;
+  minutes: number;
+  partner: 'ai' | 'human';
+  tool: string;
+  transcript: string;
+  extractedErrorIds: string[];
+  createdAt?: number;
+}
+
+export interface DailyMetricDoc {
+  dayKey: string;
+  programDaysCompleted: number[];
+  wordsWritten?: number;
+  errorsLogged?: number;
+  speakingMinutes?: number;
+  writingMinutes?: number;
+}

@@ -1,0 +1,480 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { CalendarDays, Grid3X3, Settings as SettingsIcon } from 'lucide-react';
+import { ResetNoticeModal } from './components/ResetNoticeModal';
+import {
+  bootstrapUserSpace,
+  completeBlock,
+  dismissResetNotice,
+  startBlock,
+  type RepoScope,
+} from './data/repo';
+import { loadSettings, saveSettings, type AppSettings } from './data/settings';
+import type {
+  DailyBlockDef,
+  DailyBlockId,
+  ProgramDayDoc,
+  UserStateDoc,
+} from './data/types';
+import { getBlockSpecsForDay, getEffectiveDayKey } from './engine/day';
+import {
+  signInWithGoogle,
+  signOutUser,
+  subscribeToAuth,
+} from './firebase/app';
+import { ALLOWED_EMAIL, isFirebaseConfigured } from './firebase/config';
+import { BlockPlaceholderScreen } from './screens/BlockPlaceholderScreen';
+import { ProgramMapScreen } from './screens/ProgramMapScreen';
+import { SettingsScreen } from './screens/SettingsScreen';
+import { SignInScreen } from './screens/SignInScreen';
+import { TodayScreen } from './screens/TodayScreen';
+
+type NavTab = 'today' | 'map' | 'settings';
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [activeTab, setActiveTab] = useState<NavTab>('today');
+  const [activeBlockId, setActiveBlockId] = useState<DailyBlockId | null>(null);
+
+  const [loadingSpace, setLoadingSpace] = useState(false);
+  const [spaceError, setSpaceError] = useState<string | null>(null);
+  const [userState, setUserState] = useState<UserStateDoc | null>(null);
+  const [activeDayDoc, setActiveDayDoc] = useState<ProgramDayDoc | null>(null);
+  const [attemptDays, setAttemptDays] = useState<Record<number, ProgramDayDoc>>({});
+  const [errorCount, setErrorCount] = useState(0);
+
+  const [startingBlockId, setStartingBlockId] = useState<DailyBlockId | null>(null);
+  const [completingBlock, setCompletingBlock] = useState(false);
+  const [acknowledgingReset, setAcknowledgingReset] = useState(false);
+
+  const todayKey = useMemo(
+    () => getEffectiveDayKey(settings.testMode, settings.fakeDayKey),
+    [settings.testMode, settings.fakeDayKey]
+  );
+
+  const scope: RepoScope | null = useMemo(() => {
+    if (!user) return null;
+    return { uid: user.uid, testMode: settings.testMode };
+  }, [user, settings.testMode]);
+
+  // Subscribe to Firebase Auth & enforce strict single-user allowlist
+  useEffect(() => {
+    const unsubscribe = subscribeToAuth(async (nextUser) => {
+      if (nextUser) {
+        const email = (nextUser.email ?? '').toLowerCase();
+        if (email !== ALLOWED_EMAIL) {
+          setUser(null);
+          setAuthError('This is a personal app');
+          try {
+            await signOutUser();
+          } catch {
+            // ignore
+          }
+        } else {
+          setUser(nextUser);
+          setAuthError(null);
+        }
+      } else {
+        setUser(null);
+      }
+      setAuthReady(true);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const syncTrainingState = useCallback(
+    async (targetScope: RepoScope, targetDayKey: string) => {
+      setLoadingSpace(true);
+      setSpaceError(null);
+      try {
+        const data = await bootstrapUserSpace(targetScope, targetDayKey);
+        setUserState(data.state);
+        setActiveDayDoc(data.activeDayDoc);
+        setAttemptDays(data.attemptDays);
+        setErrorCount(data.errorCount);
+      } catch (err) {
+        setSpaceError(
+          err instanceof Error ? err.message : 'Failed to load training data.'
+        );
+      } finally {
+        setLoadingSpace(false);
+      }
+    },
+    []
+  );
+
+  // Initial load & re-sync whenever scope (testMode) or todayKey changes
+  useEffect(() => {
+    if (!scope) {
+      setUserState(null);
+      setActiveDayDoc(null);
+      setAttemptDays({});
+      setActiveBlockId(null);
+      return;
+    }
+    void syncTrainingState(scope, todayKey);
+  }, [scope, todayKey, syncTrainingState]);
+
+  // Evaluate miss rules on every focus and visibilitychange event
+  useEffect(() => {
+    if (!scope) return;
+
+    const handleReevaluate = () => {
+      if (document.visibilityState === 'hidden') return;
+      const currentSettings = loadSettings();
+      const effectiveKey = getEffectiveDayKey(
+        currentSettings.testMode,
+        currentSettings.fakeDayKey
+      );
+      void syncTrainingState(
+        { uid: scope.uid, testMode: currentSettings.testMode },
+        effectiveKey
+      );
+    };
+
+    window.addEventListener('focus', handleReevaluate);
+    document.addEventListener('visibilitychange', handleReevaluate);
+    return () => {
+      window.removeEventListener('focus', handleReevaluate);
+      document.removeEventListener('visibilitychange', handleReevaluate);
+    };
+  }, [scope, syncTrainingState]);
+
+  const handleSignIn = async () => {
+    setAuthError(null);
+    if (!isFirebaseConfigured()) {
+      setAuthError(
+        'Firebase config is not set yet. Paste your real Firebase web config into src/firebase/config.ts.'
+      );
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const signedInUser = await signInWithGoogle();
+      const email = (signedInUser.email ?? '').toLowerCase();
+      if (email !== ALLOWED_EMAIL) {
+        await signOutUser();
+        setUser(null);
+        setAuthError('This is a personal app');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError(msg);
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOutUser();
+    setUser(null);
+    setActiveBlockId(null);
+    setActiveTab('today');
+  };
+
+  const handleUpdateSettings = async (patch: Partial<AppSettings>) => {
+    const next = saveSettings(patch);
+    setSettings(next);
+    if (patch.testMode !== undefined || patch.fakeDayKey !== undefined) {
+      setActiveBlockId(null);
+    }
+  };
+
+  const handleStartBlock = async (blockSpec: DailyBlockDef) => {
+    if (!scope || !activeDayDoc) return;
+    setStartingBlockId(blockSpec.id);
+    try {
+      const updated = await startBlock(scope, activeDayDoc, blockSpec.id, todayKey);
+      setActiveDayDoc(updated);
+      setAttemptDays((prev) => ({ ...prev, [updated.programDay]: updated }));
+      setActiveBlockId(blockSpec.id);
+    } finally {
+      setStartingBlockId(null);
+    }
+  };
+
+  const handleMarkBlockDone = async () => {
+    if (!scope || !userState || !activeDayDoc || !activeBlockId) return;
+    setCompletingBlock(true);
+    try {
+      const result = await completeBlock(
+        scope,
+        userState,
+        activeDayDoc,
+        activeBlockId,
+        todayKey
+      );
+      setUserState(result.updatedState);
+      setActiveDayDoc(result.nextActiveDayDoc);
+      setAttemptDays((prev) => ({
+        ...prev,
+        [result.updatedDayDoc.programDay]: result.updatedDayDoc,
+        [result.nextActiveDayDoc.programDay]: result.nextActiveDayDoc,
+      }));
+      setActiveBlockId(null);
+    } finally {
+      setCompletingBlock(false);
+    }
+  };
+
+  const handleAcknowledgeReset = async () => {
+    if (!scope || !userState) return;
+    setAcknowledgingReset(true);
+    try {
+      const nextState = await dismissResetNotice(scope, userState);
+      setUserState(nextState);
+    } finally {
+      setAcknowledgingReset(false);
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center bg-[#090D14]">
+        <p className="font-mono text-xs text-slate-500">Loading Zero Translation...</p>
+      </div>
+    );
+  }
+
+  if (!user || !scope) {
+    return (
+      <SignInScreen
+        onSignIn={handleSignIn}
+        loading={authLoading}
+        error={authError}
+      />
+    );
+  }
+
+  const activeBlockSpec =
+    activeBlockId && activeDayDoc
+      ? getBlockSpecsForDay(activeDayDoc.programDay).find(
+          (b) => b.id === activeBlockId
+        ) ?? null
+      : null;
+
+  return (
+    <div className="min-h-dvh flex flex-col bg-[#090D14] text-slate-100">
+      {/* Persistent Red Test Mode Banner */}
+      {settings.testMode && (
+        <div
+          role="status"
+          className="sticky top-0 z-40 flex items-center justify-between gap-4 border-b border-red-400/50 bg-red-600 px-4 py-1.5 text-xs font-mono font-semibold text-white"
+        >
+          <span className="truncate">
+            TEST MODE · Simulated date: {todayKey} (real data untouched)
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveBlockId(null);
+              setActiveTab('settings');
+            }}
+            className="underline underline-offset-2 hover:text-red-100 whitespace-nowrap shrink-0"
+          >
+            Settings
+          </button>
+        </div>
+      )}
+
+      {/* Desktop 3-Zone Top Bar & Mobile Compact Header */}
+      <header
+        className={`sticky ${
+          settings.testMode ? 'top-[29px]' : 'top-0'
+        } z-30 border-b border-slate-800/90 bg-[#090D14]/95 backdrop-blur-sm`}
+      >
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6">
+          {/* Zone 1: Brand wordmark (single text element) */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveBlockId(null);
+              setActiveTab('today');
+            }}
+            className="text-base font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
+          >
+            Zero Translation
+          </button>
+
+          {/* Zone 2: Desktop Navigation Links */}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-7 text-sm font-medium"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setActiveBlockId(null);
+                setActiveTab('today');
+              }}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'today'
+                  ? 'text-amber-400'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveBlockId(null);
+                setActiveTab('map');
+              }}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'map'
+                  ? 'text-amber-400'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Program Map
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveBlockId(null);
+                setActiveTab('settings');
+              }}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'settings'
+                  ? 'text-amber-400'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Settings
+            </button>
+          </nav>
+
+          {/* Zone 3: Single crisp Day indicator */}
+          <div className="flex items-center shrink-0">
+            <span className="font-mono text-xs tabular-nums text-slate-400 whitespace-nowrap">
+              {userState ? `Day ${userState.currentProgramDay} / 90` : todayKey}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 sm:px-6 pt-6 pb-24 md:pb-12">
+        {spaceError && (
+          <div
+            role="alert"
+            className="mb-6 rounded-lg border border-red-500/40 bg-red-950/30 px-4 py-3 text-sm text-red-300"
+          >
+            {spaceError}
+          </div>
+        )}
+
+        {loadingSpace && !userState ? (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="lg:col-span-5 h-72 rounded-lg border border-slate-800 bg-[#111824]/60 animate-pulse" />
+            <div className="lg:col-span-7 h-96 rounded-lg border border-slate-800 bg-[#111824]/60 animate-pulse" />
+          </div>
+        ) : userState && activeDayDoc ? (
+          activeBlockSpec ? (
+            <BlockPlaceholderScreen
+              dayDoc={activeDayDoc}
+              blockSpec={activeBlockSpec}
+              onBack={() => setActiveBlockId(null)}
+              onMarkDone={handleMarkBlockDone}
+              completing={completingBlock}
+            />
+          ) : activeTab === 'today' ? (
+            <TodayScreen
+              state={userState}
+              dayDoc={activeDayDoc}
+              todayKey={todayKey}
+              startingBlockId={startingBlockId}
+              onStartBlock={handleStartBlock}
+            />
+          ) : activeTab === 'map' ? (
+            <ProgramMapScreen
+              state={userState}
+              attemptDays={attemptDays}
+              todayKey={todayKey}
+            />
+          ) : (
+            <SettingsScreen
+              userEmail={user.email ?? ALLOWED_EMAIL}
+              scope={scope}
+              settings={settings}
+              state={userState}
+              todayKey={todayKey}
+              errorCount={errorCount}
+              onUpdateSettings={handleUpdateSettings}
+              onRefreshState={() => syncTrainingState(scope, todayKey)}
+              onSignOut={handleSignOut}
+            />
+          )
+        ) : null}
+      </main>
+
+      {/* Mobile Bottom Tab Bar (< 768px) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800 bg-[#090D14]/95 backdrop-blur-md md:hidden"
+      >
+        <div className="grid h-16 grid-cols-3 items-center">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveBlockId(null);
+              setActiveTab('today');
+            }}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition-colors ${
+              activeTab === 'today' ? 'text-amber-400' : 'text-slate-400'
+            }`}
+          >
+            <CalendarDays className="h-5 w-5" />
+            <span className="text-[11px] font-medium">Today</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveBlockId(null);
+              setActiveTab('map');
+            }}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition-colors ${
+              activeTab === 'map' ? 'text-amber-400' : 'text-slate-400'
+            }`}
+          >
+            <Grid3X3 className="h-5 w-5" />
+            <span className="text-[11px] font-medium">Map</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveBlockId(null);
+              setActiveTab('settings');
+            }}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition-colors ${
+              activeTab === 'settings' ? 'text-amber-400' : 'text-slate-400'
+            }`}
+          >
+            <SettingsIcon className="h-5 w-5" />
+            <span className="text-[11px] font-medium">Settings</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* Full-Screen Sprint / Phase Reset Notice */}
+      {userState?.pendingResetNotice && (
+        <ResetNoticeModal
+          notice={userState.pendingResetNotice}
+          onAcknowledge={handleAcknowledgeReset}
+          acknowledging={acknowledgingReset}
+        />
+      )}
+    </div>
+  );
+}

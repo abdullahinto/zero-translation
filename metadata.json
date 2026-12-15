@@ -1,0 +1,6 @@
+{
+  "name": "Zero Translation",
+  "description": "Strict 90-day English writing training gym designed to eliminate Urdu-to-English mental translation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,345 @@
+import React from 'react';
+import { Lock, Play } from 'lucide-react';
+import { seed } from '../data/seed';
+import type {
+  BlockStatus,
+  DailyBlockDef,
+  DailyBlockId,
+  ProgramDayDoc,
+  UserStateDoc,
+} from '../data/types';
+import {
+  formatDayKeyDisplay,
+  getBlockSpecsForDay,
+  getMilestoneForDay,
+  getNextUnlockedBlockId,
+  getPhaseForDay,
+  getSprintWeekForDay,
+  getThemeForDay,
+  isDoubleLoadActive,
+  MAIN_TASK_LABELS,
+  MILESTONE_LABELS,
+} from '../engine/day';
+
+interface TodayScreenProps {
+  state: UserStateDoc;
+  dayDoc: ProgramDayDoc;
+  todayKey: string;
+  startingBlockId: DailyBlockId | null;
+  onStartBlock: (blockSpec: DailyBlockDef) => Promise<void>;
+}
+
+const STATUS_META: Record<BlockStatus, { label: string; className: string }> = {
+  done: { label: 'Done', className: 'text-emerald-400' },
+  in_progress: { label: 'In progress', className: 'text-amber-400' },
+  ready: { label: 'Next', className: 'text-amber-400' },
+  locked: { label: 'Locked', className: 'text-slate-500' },
+  not_built: { label: 'Not built', className: 'text-slate-500' },
+};
+
+export const TodayScreen: React.FC<TodayScreenProps> = ({
+  state,
+  dayDoc,
+  todayKey,
+  startingBlockId,
+  onStartBlock,
+}) => {
+  const phase = getPhaseForDay(dayDoc.programDay);
+  const sprintWeek = getSprintWeekForDay(dayDoc.programDay);
+  const theme = getThemeForDay(dayDoc.programDay);
+  const milestone = getMilestoneForDay(dayDoc.programDay);
+  const blockSpecs = getBlockSpecsForDay(dayDoc.programDay);
+
+  const doubleLoad = isDoubleLoadActive(state);
+  const quotaDoneToday = state.dayQuotaCompletedOn === todayKey;
+  const nextUnlockedId = quotaDoneToday ? null : getNextUnlockedBlockId(dayDoc);
+
+  const totalMinutes = blockSpecs.reduce((sum, b) => sum + b.minutes, 0);
+  const completedBlocksCount = blockSpecs.filter((b) => {
+    const st = dayDoc.blocks[b.id]?.status;
+    return st === 'done' || st === 'not_built';
+  }).length;
+
+  const mainTaskLabel = MAIN_TASK_LABELS[dayDoc.mainTaskType] ?? dayDoc.mainTaskType;
+
+  const focusErrorLabels = (sprintWeek?.focusErrors ?? []).map((id) => {
+    if (id === 'all') return 'All diagnosed error categories';
+    const def = seed.errorTypes.find((e) => e.id === id);
+    return def ? def.label : id;
+  });
+
+  const requiredDays = state.requiredToday?.length ? state.requiredToday : [dayDoc.programDay];
+  const completedDaysCount = requiredDays.filter((d) =>
+    state.completedToday?.includes(d)
+  ).length;
+
+  return (
+    <div className="space-y-6">
+      {doubleLoad && (
+        <div
+          role="alert"
+          className="rounded-lg border border-red-500/50 bg-red-950/35 px-5 py-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <p className="font-mono text-xs font-semibold tracking-wider text-red-400">
+                DOUBLE LOAD ACTIVE
+              </p>
+              <p className="mt-1 text-sm text-slate-100">
+                You missed a prior training day. Complete Program{' '}
+                {requiredDays.length === 2
+                  ? `Days ${requiredDays[0]} and ${requiredDays[1]}`
+                  : `Day ${requiredDays[0]}`}{' '}
+                before 05:00 PKT tomorrow to clear the backlog and rebuild your streak.
+              </p>
+            </div>
+            <div className="font-mono text-sm font-semibold tabular-nums text-red-300 shrink-0">
+              {completedDaysCount} / {requiredDays.length} days done
+            </div>
+          </div>
+        </div>
+      )}
+
+      {quotaDoneToday && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/25 px-5 py-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <p className="font-mono text-xs font-semibold tracking-wider text-emerald-400">
+                TODAY COMPLETE
+              </p>
+              <p className="mt-1 text-sm text-slate-200">
+                {dayDoc.programDay >= seed.profile.programLengthDays
+                  ? 'All 90 program days completed.'
+                  : `All required training for ${formatDayKeyDisplay(todayKey)} is logged. Program Day ${state.currentProgramDay} unlocks tomorrow at 05:00 PKT.`}
+              </p>
+            </div>
+            <div className="font-mono text-sm font-semibold tabular-nums text-emerald-400 shrink-0">
+              Streak: {state.streak}d
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+        {/* Left column: Day status, theme, metrics */}
+        <section className="lg:col-span-5 rounded-lg border border-slate-800 bg-[#111824] p-6">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span className="font-medium text-slate-200">{phase.phase}</span>
+            {sprintWeek && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Week {sprintWeek.week}</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">{formatDayKeyDisplay(todayKey)}</span>
+            {milestone && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-400 font-medium">
+                  {MILESTONE_LABELS[milestone.type]}
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="mt-4 flex items-baseline gap-2">
+            <h1 className="font-mono text-4xl sm:text-5xl font-bold tracking-tight tabular-nums text-slate-100">
+              Day {dayDoc.programDay}
+            </h1>
+            <span className="font-mono text-xl tabular-nums text-slate-500">
+              / {seed.profile.programLengthDays}
+            </span>
+          </div>
+
+          <p className="mt-3 text-sm leading-relaxed text-slate-300">{theme}</p>
+
+          {/* Key Athlete Counters */}
+          <div className="mt-6 grid grid-cols-3 gap-4 border-y border-slate-800 py-5">
+            <div>
+              <p className="text-xs text-slate-400">Streak</p>
+              <p
+                className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${
+                  state.streak > 0 ? 'text-emerald-400' : 'text-slate-200'
+                }`}
+              >
+                {state.streak}
+                <span className="ml-0.5 text-xs font-normal text-slate-500">d</span>
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs text-slate-400">Misses</p>
+              <p
+                className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${
+                  state.missesThisAttempt > 0 ? 'text-red-400' : 'text-slate-200'
+                }`}
+              >
+                {state.missesThisAttempt}
+                <span className="text-sm font-normal text-slate-500"> / 3</span>
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs text-slate-400">Attempt</p>
+              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-slate-200">
+                #{state.attempt}
+              </p>
+            </div>
+          </div>
+
+          {/* Today's Brief */}
+          <dl className="mt-5 space-y-3 text-sm">
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-slate-400">Main task</dt>
+              <dd className="text-right font-medium text-slate-100">{mainTaskLabel}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-slate-400">Writing load</dt>
+              <dd className="font-mono tabular-nums text-slate-200">{totalMinutes} min</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-slate-400">Training day key</dt>
+              <dd className="font-mono tabular-nums text-slate-300">{todayKey}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-4">
+              <dt className="text-slate-400">Longest streak</dt>
+              <dd className="font-mono tabular-nums text-slate-300">
+                {state.longestStreak}d
+              </dd>
+            </div>
+          </dl>
+
+          {focusErrorLabels.length > 0 && (
+            <div className="mt-5 border-t border-slate-800 pt-4">
+              <p className="text-xs text-slate-400">Week focus errors</p>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                {focusErrorLabels.join(' · ')}
+              </p>
+            </div>
+          )}
+        </section>
+
+        {/* Right column: Sequential Training Blocks */}
+        <section className="lg:col-span-7 rounded-lg border border-slate-800 bg-[#111824]">
+          <div className="flex items-baseline justify-between border-b border-slate-800 px-6 py-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                Daily Training Blocks
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Strict sequence. Each block unlocks only after the previous block is finished.
+              </p>
+            </div>
+            <span className="font-mono text-xs tabular-nums text-slate-400 whitespace-nowrap shrink-0">
+              {completedBlocksCount} / {blockSpecs.length} done
+            </span>
+          </div>
+
+          <ol className="divide-y divide-slate-800/80">
+            {blockSpecs.map((spec, index) => {
+              const blockState = dayDoc.blocks[spec.id];
+              const status: BlockStatus = blockState?.status ?? 'locked';
+              const meta = STATUS_META[status];
+              const isNextUnlocked = nextUnlockedId === spec.id;
+              const isStarting = startingBlockId === spec.id;
+
+              return (
+                <li
+                  key={spec.id}
+                  className={`flex items-center justify-between gap-4 px-5 sm:px-6 py-4 transition-colors ${
+                    isNextUnlocked ? 'bg-amber-500/[0.04]' : ''
+                  }`}
+                >
+                  <div className="min-w-0 flex items-start gap-3.5">
+                    <span
+                      className={`mt-0.5 font-mono text-xs tabular-nums shrink-0 ${
+                        status === 'done'
+                          ? 'text-emerald-400'
+                          : isNextUnlocked
+                            ? 'text-amber-400'
+                            : 'text-slate-600'
+                      }`}
+                    >
+                      {String(index + 1).padStart(2, '0')}
+                    </span>
+
+                    <div className="min-w-0">
+                      <p
+                        className={`text-sm sm:text-[15px] font-medium ${
+                          status === 'locked' || status === 'not_built'
+                            ? 'text-slate-400'
+                            : 'text-slate-100'
+                        }`}
+                      >
+                        {spec.name}
+                      </p>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                        <span className={`font-medium ${meta.className}`}>
+                          {meta.label}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-700">·</span>
+                        <span className="font-mono tabular-nums text-slate-400">
+                          {spec.minutes} min
+                        </span>
+                        {spec.id === 'main' && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-700">·</span>
+                            <span className="text-slate-400 truncate">
+                              {mainTaskLabel}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0">
+                    {isNextUnlocked ? (
+                      <button
+                        type="button"
+                        disabled={isStarting}
+                        onClick={() => onStartBlock(spec)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-amber-500 px-4 py-2 text-xs sm:text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current shrink-0" />
+                        <span>
+                          {isStarting
+                            ? 'Opening...'
+                            : status === 'in_progress'
+                              ? 'Resume'
+                              : 'Start'}
+                        </span>
+                      </button>
+                    ) : status === 'locked' ? (
+                      <span
+                        aria-label="Locked"
+                        className="inline-flex h-9 w-9 items-center justify-center text-slate-600"
+                      >
+                        <Lock className="h-4 w-4" />
+                      </span>
+                    ) : status === 'done' ? (
+                      <span className="font-mono text-xs tabular-nums text-emerald-400">
+                        {blockState?.completedAt
+                          ? new Date(blockState.completedAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'Done'}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-xs text-slate-500 whitespace-nowrap">
+                        Not built
+                      </span>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      </div>
+    </div>
+  );
+};
