@@ -257,6 +257,48 @@ export const CloseDayScreen: React.FC<CloseDayScreenProps> = ({
                 </p>
               </div>
             </div>
+
+            {(todayMetric?.flowWpm != null ||
+              todayMetric?.gymTotal != null ||
+              todayMetric?.vocabChecked != null) && (
+              <div className="mt-5 flex flex-wrap items-center gap-x-8 gap-y-2 border-t border-slate-800 pt-4 font-mono text-xs tabular-nums text-slate-400">
+                {todayMetric?.flowWpm != null && (
+                  <span>
+                    Flow:{' '}
+                    <span className="text-slate-100">
+                      {todayMetric.flowWpm.toFixed(1)} WPM
+                    </span>{' '}
+                    (base {seed.baseline.chatgptExam.metrics.rapidWriteWpm} · target{' '}
+                    {seed.baseline.day30Targets.rapidWriteWpm}) ·{' '}
+                    <span
+                      className={
+                        (todayMetric.flowFreezes ?? 0) > 0
+                          ? 'text-red-400'
+                          : 'text-emerald-400'
+                      }
+                    >
+                      {todayMetric.flowFreezes ?? 0} freezes
+                    </span>
+                  </span>
+                )}
+                {todayMetric?.gymTotal != null && (
+                  <span>
+                    Error Gym:{' '}
+                    <span className="text-slate-100">
+                      {todayMetric.gymCorrect ?? 0}/{todayMetric.gymTotal}
+                    </span>
+                  </span>
+                )}
+                {todayMetric?.vocabChecked != null && (
+                  <span>
+                    Vocab Forge:{' '}
+                    <span className="text-slate-100">
+                      {todayMetric.vocabPassed ?? 0}/{todayMetric.vocabChecked} passed
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
           </section>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">

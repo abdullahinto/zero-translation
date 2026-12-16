@@ -24,6 +24,7 @@ import type {
   StoryDoc,
   SubmissionDoc,
   UserProfileDoc,
+  UserProgressDoc,
   UserStateDoc,
   VocabProgressDoc,
 } from './types';
@@ -36,6 +37,7 @@ import {
   isProgramDayComplete,
   reconcileBlockStatuses,
 } from '../engine/day';
+import { computeNextVocabState } from '../engine/vocab';
 
 export interface RepoScope {
   uid: string;
@@ -205,6 +207,46 @@ export async function dismissResetNotice(
   const next: UserStateDoc = { ...state, pendingResetNotice: null };
   await saveUserState(scope, next);
   return next;
+}
+
+export async function getUserProgress(scope: RepoScope): Promise<UserProgressDoc> {
+  const snap = await getDoc(scopedDoc(scope, 'meta', 'progress'));
+  if (!snap.exists()) {
+    return { usedFlowTopicIds: [], seenCalqueIds: [] };
+  }
+  const data = snap.data() as Partial<UserProgressDoc>;
+  return {
+    usedFlowTopicIds: Array.isArray(data.usedFlowTopicIds) ? data.usedFlowTopicIds : [],
+    seenCalqueIds: Array.isArray(data.seenCalqueIds) ? data.seenCalqueIds : [],
+  };
+}
+
+export async function markFlowTopicUsed(
+  scope: RepoScope,
+  topicId: string
+): Promise<void> {
+  const progress = await getUserProgress(scope);
+  if (progress.usedFlowTopicIds.includes(topicId)) return;
+  const next: UserProgressDoc = {
+    ...progress,
+    usedFlowTopicIds: [...progress.usedFlowTopicIds, topicId],
+  };
+  await setDoc(scopedDoc(scope, 'meta', 'progress'), next, { merge: true });
+}
+
+export async function markCalquesSeen(
+  scope: RepoScope,
+  calqueIds: string[]
+): Promise<void> {
+  if (calqueIds.length === 0) return;
+  const progress = await getUserProgress(scope);
+  const merged = Array.from(new Set([...progress.seenCalqueIds, ...calqueIds]));
+  if (merged.length === progress.seenCalqueIds.length) return;
+  const next: UserProgressDoc = {
+    ...progress,
+    seenCalqueIds: merged,
+  };
+  await setDoc(scopedDoc(scope, 'meta', 'progress'), next, { merge: true });
 }
 
 export async function getOrCreateProgramDay(
@@ -536,6 +578,27 @@ export async function getErrorCount(scope: RepoScope): Promise<number> {
   return snap.size;
 }
 
+export async function updateErrorDoc(
+  scope: RepoScope,
+  errorId: string,
+  patch: Partial<ErrorLogDoc>
+): Promise<void> {
+  await setDoc(scopedDoc(scope, 'errors', errorId), stripUndefined(patch), {
+    merge: true,
+  });
+}
+
+export async function getAllVocabProgress(
+  scope: RepoScope
+): Promise<Record<string, VocabProgressDoc>> {
+  const snap = await getDocs(scopedCol(scope, 'vocab'));
+  const map: Record<string, VocabProgressDoc> = {};
+  snap.forEach((d) => {
+    map[d.id] = d.data() as VocabProgressDoc;
+  });
+  return map;
+}
+
 /**
  * Lazily creates vocab/{vocabId} only when an item is first introduced.
  */
@@ -566,40 +629,20 @@ export async function recordVocabUse(
   sentence: string,
   prompted: boolean,
   correct: boolean
-): Promise<void> {
+): Promise<VocabProgressDoc> {
   const ref = scopedDoc(scope, 'vocab', vocabId);
   const snap = await getDoc(ref);
-  const tomorrowMs = Date.now() + 24 * 60 * 60 * 1000;
+  const existing = snap.exists() ? (snap.data() as VocabProgressDoc) : null;
 
-  if (!snap.exists()) {
-    const docData: VocabProgressDoc = {
-      status: prompted ? 'learning' : 'practicing',
-      uses: [{ dayKey, sentence, prompted, correct }],
-      nextDueAt: tomorrowMs,
-      introducedDayKey: dayKey,
-    };
-    await setDoc(ref, docData);
-    return;
-  }
-
-  const existing = snap.data() as VocabProgressDoc;
-  const uses = [...(existing.uses ?? []), { dayKey, sentence, prompted, correct }];
-  const unpromptedCount = uses.filter((u) => !u.prompted && u.correct).length;
-  const nextStatus: VocabProgressDoc['status'] =
-    unpromptedCount >= 3
-      ? 'owned'
-      : uses.length >= 2
-        ? 'practicing'
-        : existing.status === 'new'
-          ? 'learning'
-          : existing.status;
-
-  await setDoc(ref, {
-    ...existing,
-    status: nextStatus,
-    uses,
-    nextDueAt: tomorrowMs,
+  const nextDoc = computeNextVocabState(existing, {
+    dayKey,
+    sentence,
+    prompted,
+    correct,
   });
+
+  await setDoc(ref, stripUndefined(nextDoc));
+  return nextDoc;
 }
 
 export async function getStories(scope: RepoScope): Promise<StoryDoc[]> {
@@ -716,6 +759,30 @@ export async function upsertDailyMetric(
       patch.mainTaskSubmissionId !== undefined
         ? patch.mainTaskSubmissionId
         : (existing?.mainTaskSubmissionId ?? null),
+    flowWpm:
+      patch.flowWpm !== undefined
+        ? patch.flowWpm
+        : (existing?.flowWpm ?? null),
+    flowFreezes:
+      patch.flowFreezes !== undefined
+        ? patch.flowFreezes
+        : (existing?.flowFreezes ?? null),
+    gymCorrect:
+      patch.gymCorrect !== undefined
+        ? patch.gymCorrect
+        : (existing?.gymCorrect ?? null),
+    gymTotal:
+      patch.gymTotal !== undefined
+        ? patch.gymTotal
+        : (existing?.gymTotal ?? null),
+    vocabChecked:
+      patch.vocabChecked !== undefined
+        ? patch.vocabChecked
+        : (existing?.vocabChecked ?? null),
+    vocabPassed:
+      patch.vocabPassed !== undefined
+        ? patch.vocabPassed
+        : (existing?.vocabPassed ?? null),
     speakingMinutes:
       patch.speakingMinutes !== undefined
         ? patch.speakingMinutes

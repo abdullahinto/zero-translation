@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { CalendarDays, Grid3X3, Settings as SettingsIcon } from 'lucide-react';
+import { BookOpen, CalendarDays, Grid3X3, Settings as SettingsIcon } from 'lucide-react';
 import { ResetNoticeModal } from './components/ResetNoticeModal';
 import {
   bootstrapUserSpace,
@@ -26,13 +26,17 @@ import {
 import { ALLOWED_EMAIL, isFirebaseConfigured } from './firebase/config';
 import { BlockPlaceholderScreen } from './screens/BlockPlaceholderScreen';
 import { CloseDayScreen } from './screens/CloseDayScreen';
+import { ErrorGymScreen } from './screens/ErrorGymScreen';
+import { FlowModeScreen } from './screens/FlowModeScreen';
+import { ForgeScreen } from './screens/ForgeScreen';
 import { MainTaskScreen } from './screens/MainTaskScreen';
 import { ProgramMapScreen } from './screens/ProgramMapScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { SignInScreen } from './screens/SignInScreen';
 import { TodayScreen } from './screens/TodayScreen';
+import { VocabForgeScreen } from './screens/VocabForgeScreen';
 
-type NavTab = 'today' | 'map' | 'settings';
+type NavTab = 'today' | 'forge' | 'map' | 'settings';
 
 const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
 service cloud.firestore {
@@ -357,6 +361,20 @@ export default function App() {
               type="button"
               onClick={() => {
                 setActiveBlockId(null);
+                setActiveTab('forge');
+              }}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'forge'
+                  ? 'text-amber-400'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Forge
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveBlockId(null);
                 setActiveTab('map');
               }}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
@@ -464,7 +482,46 @@ export default function App() {
           </div>
         ) : userState && activeDayDoc ? (
           activeBlockSpec ? (
-            activeBlockSpec.id === 'main' ? (
+            activeBlockSpec.id === 'flow' ? (
+              <FlowModeScreen
+                scope={scope}
+                dayDoc={activeDayDoc}
+                todayKey={todayKey}
+                onDayDocUpdated={(nextDoc) => {
+                  setActiveDayDoc(nextDoc);
+                  setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                }}
+                onBack={() => setActiveBlockId(null)}
+                onCompleteFlowBlock={(refId) => handleMarkBlockDone(refId)}
+                completingBlock={completingBlock}
+              />
+            ) : activeBlockSpec.id === 'gym' ? (
+              <ErrorGymScreen
+                scope={scope}
+                dayDoc={activeDayDoc}
+                todayKey={todayKey}
+                onDayDocUpdated={(nextDoc) => {
+                  setActiveDayDoc(nextDoc);
+                  setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                }}
+                onBack={() => setActiveBlockId(null)}
+                onCompleteGymBlock={(refId) => handleMarkBlockDone(refId)}
+                completingBlock={completingBlock}
+              />
+            ) : activeBlockSpec.id === 'vocab' ? (
+              <VocabForgeScreen
+                scope={scope}
+                dayDoc={activeDayDoc}
+                todayKey={todayKey}
+                onDayDocUpdated={(nextDoc) => {
+                  setActiveDayDoc(nextDoc);
+                  setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                }}
+                onBack={() => setActiveBlockId(null)}
+                onCompleteVocabBlock={(refId) => handleMarkBlockDone(refId)}
+                completingBlock={completingBlock}
+              />
+            ) : activeBlockSpec.id === 'main' ? (
               <MainTaskScreen
                 scope={scope}
                 dayDoc={activeDayDoc}
@@ -503,6 +560,8 @@ export default function App() {
               startingBlockId={startingBlockId}
               onStartBlock={handleStartBlock}
             />
+          ) : activeTab === 'forge' ? (
+            <ForgeScreen scope={scope} />
           ) : (
             <ProgramMapScreen
               state={userState}
@@ -518,7 +577,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800 bg-[#090D14]/95 backdrop-blur-md md:hidden"
       >
-        <div className="grid h-16 grid-cols-3 items-center">
+        <div className="grid h-16 grid-cols-4 items-center">
           <button
             type="button"
             onClick={() => {
@@ -531,6 +590,20 @@ export default function App() {
           >
             <CalendarDays className="h-5 w-5" />
             <span className="text-[11px] font-medium">Today</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveBlockId(null);
+              setActiveTab('forge');
+            }}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition-colors ${
+              activeTab === 'forge' ? 'text-amber-400' : 'text-slate-400'
+            }`}
+          >
+            <BookOpen className="h-5 w-5" />
+            <span className="text-[11px] font-medium">Forge</span>
           </button>
 
           <button

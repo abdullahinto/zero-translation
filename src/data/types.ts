@@ -403,15 +403,126 @@ export interface SubmissionDoc {
   errorsPer100Words?: number | null;
   savedToLogs?: boolean;
   detectedVocabIds?: string[];
+  // Flow Mode fields
+  flowTopicId?: string;
+  flowFreezes?: number;
+  flowAnalysis?: FlowAnalyzeResult | null;
+  // Error Gym fields
+  gymState?: GymSessionState | null;
+  // Vocab Forge fields
+  vocabState?: VocabSessionState | null;
+}
+
+export interface FlowTaggedError {
+  original: string;
+  sentence?: string;
+  corrected: string;
+  type: ErrorTypeId;
+  explanation: string;
+  severity: 'major' | 'minor';
+  l1Transfer: boolean;
+}
+
+export interface FlowAnalyzeResult {
+  errors: FlowTaggedError[];
+  note: string;
+}
+
+export type GymDrillFormat =
+  | 'fill_gap'
+  | 'choose_explain'
+  | 'transform'
+  | 'fix_sentence';
+
+export interface GymItem {
+  itemId: string;
+  round: 1 | 2 | 3;
+  errorType: ErrorTypeId;
+  format: GymDrillFormat;
+  prompt: string;
+  context?: string;
+  sourceErrorId?: string; // Round 1 Firestore error doc id
+  calqueId?: string; // Round 2 calque id
+  expectedAnswerHint?: string; // Stored for reference/checking, never shown before check
+}
+
+export interface GymItemCheckResult {
+  itemId: string;
+  correct: boolean;
+  explanation: string;
+  modelAnswer: string;
+}
+
+export interface GymGenerateResult {
+  drills: {
+    errorType: ErrorTypeId;
+    format: GymDrillFormat;
+    prompt: string;
+    context: string;
+    modelAnswer: string;
+  }[];
+}
+
+export interface GymCheckResult {
+  results: GymItemCheckResult[];
+}
+
+export interface GymSessionState {
+  currentRound: 1 | 2 | 3 | 4; // 4 = summary
+  round1Items: GymItem[];
+  round2Items: GymItem[];
+  round3Items: GymItem[];
+  round3Generated: boolean;
+  answers: Record<string, string>;
+  results: Record<string, GymItemCheckResult>;
+  checkedRounds: number[];
+}
+
+export interface VocabForgeItemEntry {
+  vocabId: string;
+  isNew: boolean;
+  phrase: string;
+  register: string;
+  meaning: string;
+  example: string;
+  chapter: number;
+  theme: string;
+}
+
+export interface VocabCheckItemResult {
+  vocabId: string;
+  correctUsage: boolean;
+  natural: boolean;
+  copiedExample: boolean;
+  note: string;
+  betterSentence: string;
+}
+
+export interface VocabCheckResult {
+  results: VocabCheckItemResult[];
+}
+
+export interface VocabSessionState {
+  items: VocabForgeItemEntry[];
+  sentences: Record<string, string>;
+  checked: boolean;
+  results: Record<string, VocabCheckItemResult>;
+}
+
+export interface UserProgressDoc {
+  usedFlowTopicIds: string[];
+  seenCalqueIds: string[];
 }
 
 export interface ErrorLogDoc {
   id?: string;
   type: ErrorTypeId;
   original: string;
+  sentence?: string;
   corrected: string;
   explanation: string;
   source: 'writing' | 'speaking' | 'gym';
+  flow?: boolean;
   submissionId: string | null;
   programDay: number;
   attempt?: number;
@@ -478,6 +589,12 @@ export interface DailyMetricDoc {
   errorsPer100Words?: number | null;
   mainTaskKind?: string | null;
   mainTaskSubmissionId?: string | null;
+  flowWpm?: number | null;
+  flowFreezes?: number | null;
+  gymCorrect?: number | null;
+  gymTotal?: number | null;
+  vocabChecked?: number | null;
+  vocabPassed?: number | null;
   speakingMinutes?: number;
   writingMinutes?: number;
 }

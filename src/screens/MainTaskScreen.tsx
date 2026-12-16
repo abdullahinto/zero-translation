@@ -30,7 +30,7 @@ import type {
   SubmissionDoc,
   TaskPromptScenario,
 } from '../data/types';
-import { getSprintWeekForDay, MAIN_TASK_LABELS } from '../engine/day';
+import { getDayKeyDueMs, getSprintWeekForDay, MAIN_TASK_LABELS } from '../engine/day';
 import {
   getFrameworkById,
   isMainTaskTypeBuilt,
@@ -535,12 +535,13 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
       setSavingLogs(true);
       try {
         const now = Date.now();
-        const tomorrowMs = now + 24 * 60 * 60 * 1000;
+        const tomorrowMs = getDayKeyDueMs(todayKey, 1);
 
         // 1. Write every diagnosed error to errors/ with source "writing", status "open", nextDueAt = tomorrow
         const errorEntries = sub.diagnosis.errors.map((err) => ({
           type: err.type,
           original: err.original,
+          sentence: sub.diagnosis?.sentences[err.sentenceIndex] ?? err.original,
           corrected: err.corrected,
           explanation: err.explanation,
           source: 'writing' as const,

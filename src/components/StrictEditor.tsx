@@ -8,6 +8,7 @@ export interface StrictEditorProps {
   disabled?: boolean;
   disableBackspace?: boolean;
   idleWarningSec?: number;
+  onIdleFreeze?: () => void;
   minRows?: number;
   ariaLabel?: string;
   className?: string;
@@ -20,12 +21,13 @@ export function countWords(text: string): number {
 }
 
 /**
- * Shared writing surface for all timed drills and tasks (Phases 2-5).
+ * Shared writing surface for all timed drills and tasks.
  * Enforces:
  * - spellCheck/autoCorrect/autoCapitalize/autoComplete disabled
  * - paste and drag-drop blocked with toast notice
  * - live tabular word count
- * - optional disableBackspace and idleWarningSec (Flow Mode)
+ * - optional disableBackspace (blocks Backspace, Delete, Cut, Undo, and text-selection overwriting)
+ * - optional idleWarningSec + onIdleFreeze (Flow Mode freeze detection)
  */
 export const StrictEditor: React.FC<StrictEditorProps> = ({
   value,
@@ -35,16 +37,20 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
   disabled = false,
   disableBackspace = false,
   idleWarningSec,
+  onIdleFreeze,
   minRows = 8,
   ariaLabel = 'Writing editor',
   className = '',
 }) => {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [idleSeconds, setIdleSeconds] = useState(0);
-  const [isFocused, setIsFocused] = useState(false);
 
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
+  const lastFreezeTriggerRef = useRef<number>(Date.now());
+  const onIdleFreezeRef = useRef(onIdleFreeze);
+  onIdleFreezeRef.current = onIdleFreeze;
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -54,7 +60,7 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(null);
       toastTimerRef.current = null;
-    }, 2600);
+    }, 2400);
   }, []);
 
   useEffect(() => {
@@ -65,21 +71,44 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
     };
   }, []);
 
-  // Track idle time when idleWarningSec is configured and editor is active
+  // Track idle time while editor is active (not readOnly / disabled)
   useEffect(() => {
-    if (!idleWarningSec || readOnly || disabled || !isFocused) {
+    if (!idleWarningSec || readOnly || disabled) {
       setIdleSeconds(0);
       return;
     }
 
-    lastActivityRef.current = Date.now();
+    const now = Date.now();
+    lastActivityRef.current = now;
+    lastFreezeTriggerRef.current = now;
+
     const interval = window.setInterval(() => {
-      const elapsed = Math.floor((Date.now() - lastActivityRef.current) / 1000);
-      setIdleSeconds(elapsed);
-    }, 500);
+      const current = Date.now();
+      const elapsedSec = Math.floor((current - lastActivityRef.current) / 1000);
+      setIdleSeconds(elapsedSec);
+
+      if (
+        onIdleFreezeRef.current &&
+        current - lastActivityRef.current >= idleWarningSec * 1000 &&
+        current - lastFreezeTriggerRef.current >= idleWarningSec * 1000
+      ) {
+        lastFreezeTriggerRef.current = current;
+        onIdleFreezeRef.current();
+      }
+    }, 250);
 
     return () => window.clearInterval(interval);
-  }, [idleWarningSec, readOnly, disabled, isFocused]);
+  }, [idleWarningSec, readOnly, disabled]);
+
+  const collapseSelectionToEnd = useCallback(() => {
+    if (!disableBackspace) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    const end = el.value.length;
+    if (el.selectionStart !== end || el.selectionEnd !== end) {
+      el.setSelectionRange(end, end);
+    }
+  }, [disableBackspace]);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     e.preventDefault();
@@ -91,16 +120,48 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
     showToast('Paste is disabled. Write it yourself.');
   };
 
+  const handleCut = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!disableBackspace) return;
+    e.preventDefault();
+    showToast('Editing backwards is disabled in Flow Mode.');
+  };
+
+  const handleSelect = () => {
+    if (!disableBackspace || readOnly || disabled) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    if (el.selectionStart !== el.selectionEnd) {
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (readOnly || disabled) return;
 
-    if (disableBackspace && (e.key === 'Backspace' || e.key === 'Delete')) {
-      e.preventDefault();
-      showToast('Backspace is disabled in Flow Mode. Keep moving forward.');
-      return;
+    if (disableBackspace) {
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        showToast('Backspace is disabled in Flow Mode. Keep moving forward.');
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && ['a', 'x', 'z', 'y'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        showToast('Selection and undo are disabled in Flow Mode.');
+        return;
+      }
+
+      // Prevent overwriting selected text by always forcing cursor to end before typing
+      const el = textareaRef.current;
+      if (el && el.selectionStart !== el.selectionEnd) {
+        collapseSelectionToEnd();
+      }
     }
 
-    lastActivityRef.current = Date.now();
+    const now = Date.now();
+    lastActivityRef.current = now;
+    lastFreezeTriggerRef.current = now;
     setIdleSeconds(0);
   };
 
@@ -112,46 +173,71 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
       showToast('Paste is disabled. Write it yourself.');
       return;
     }
-    if (
-      disableBackspace &&
-      (inputType === 'deleteContentBackward' ||
+    if (disableBackspace) {
+      if (
+        inputType === 'deleteContentBackward' ||
         inputType === 'deleteContentForward' ||
         inputType === 'deleteWordBackward' ||
-        inputType === 'deleteByCut')
-    ) {
-      e.preventDefault();
-      showToast('Backspace is disabled in Flow Mode. Keep moving forward.');
+        inputType === 'deleteWordForward' ||
+        inputType === 'deleteByCut' ||
+        inputType === 'historyUndo' ||
+        inputType === 'historyRedo'
+      ) {
+        e.preventDefault();
+        showToast('Backspace is disabled in Flow Mode. Keep moving forward.');
+        return;
+      }
+
+      const el = textareaRef.current;
+      if (el && el.selectionStart !== el.selectionEnd) {
+        e.preventDefault();
+        collapseSelectionToEnd();
+        showToast('Overwriting text is disabled in Flow Mode.');
+      }
     }
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     if (readOnly || disabled) return;
-    lastActivityRef.current = Date.now();
+    const nextVal = e.target.value;
+
+    // Extra safety guard for mobile soft keyboards in Flow Mode: never allow shrinking text
+    if (disableBackspace && nextVal.length < value.length) {
+      showToast('Backspace is disabled in Flow Mode. Keep moving forward.');
+      window.requestAnimationFrame(collapseSelectionToEnd);
+      return;
+    }
+
+    const now = Date.now();
+    lastActivityRef.current = now;
+    lastFreezeTriggerRef.current = now;
     setIdleSeconds(0);
-    onChange(e.target.value);
+    onChange(nextVal);
   };
 
   const wordCount = countWords(value);
   const showIdleWarning = Boolean(
-    idleWarningSec && isFocused && !readOnly && !disabled && idleSeconds >= idleWarningSec
+    idleWarningSec && !readOnly && !disabled && idleSeconds >= idleWarningSec
   );
 
   return (
     <div className={`relative flex flex-col ${className}`}>
       <div className="relative">
         <textarea
+          ref={textareaRef}
           aria-label={ariaLabel}
           value={value}
           onChange={handleChange}
           onPaste={handlePaste}
           onDrop={handleDrop}
+          onCut={handleCut}
+          onSelect={handleSelect}
+          onMouseUp={handleSelect}
           onKeyDown={handleKeyDown}
           onBeforeInput={handleBeforeInput}
           onFocus={() => {
-            setIsFocused(true);
-            lastActivityRef.current = Date.now();
+            if (disableBackspace) collapseSelectionToEnd();
           }}
-          onBlur={() => setIsFocused(false)}
           rows={minRows}
           readOnly={readOnly}
           disabled={disabled}
@@ -188,13 +274,13 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
           {disableBackspace && (
             <>
               <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="text-amber-400/90">Backspace locked</span>
+              <span className="text-amber-400/90">Forward-only · Backspace locked</span>
             </>
           )}
           {readOnly && (
             <>
               <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="text-red-400">Time expired · Read-only</span>
+              <span className="text-red-400">Read-only</span>
             </>
           )}
         </div>

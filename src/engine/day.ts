@@ -88,6 +88,18 @@ export function diffDayKeys(fromDayKey: string, toDayKey: string): number {
   return Math.round(diffMs / (24 * 60 * 60 * 1000));
 }
 
+/**
+ * DayKey-anchored UTC midnight ms used for spaced repetition due checks so
+ * advancing fake dates in Test Mode advances due dates deterministically.
+ */
+export function getDayKeyStartMs(dayKey: string): number {
+  return parseDayKeyToUtcMs(dayKey);
+}
+
+export function getDayKeyDueMs(todayKey: string, offsetDays: number): number {
+  return parseDayKeyToUtcMs(addDaysToDayKey(todayKey, offsetDays));
+}
+
 export function formatDayKeyDisplay(dayKey: string): string {
   const ms = parseDayKeyToUtcMs(dayKey);
   return new Intl.DateTimeFormat('en-US', {
@@ -147,13 +159,28 @@ export function getMainTaskTypeForDay(programDay: number): string {
   return rotation[offset % rotation.length];
 }
 
+/**
+ * Flow Mode duration ramps across the 90-day program:
+ * - Days 1-14: 5 min
+ * - Days 15-21: 7 min
+ * - Days 22+: 10 min
+ */
+export function getFlowDurationMinutes(programDay: number): number {
+  if (programDay <= 14) return 5;
+  if (programDay <= 21) return 7;
+  return 10;
+}
+
 export function getBlockSpecsForDay(programDay: number): DailyBlockDef[] {
+  const flowMinutes = getFlowDurationMinutes(programDay);
+
   if (isMockMilestoneDay(programDay)) {
-    const flow = seed.curriculum.dailyBlocks.find((b) => b.id === 'flow') ?? {
+    const flowBase = seed.curriculum.dailyBlocks.find((b) => b.id === 'flow') ?? {
       id: 'flow' as DailyBlockId,
       name: 'Flow Mode',
-      minutes: 10,
+      minutes: flowMinutes,
     };
+    const flow: DailyBlockDef = { ...flowBase, minutes: flowMinutes };
     const speakingImport = seed.curriculum.dailyBlocks.find(
       (b) => b.id === 'speaking_import'
     ) ?? {
@@ -174,7 +201,9 @@ export function getBlockSpecsForDay(programDay: number): DailyBlockDef[] {
     return [flow, mockBlock, speakingImport, close];
   }
 
-  return seed.curriculum.dailyBlocks;
+  return seed.curriculum.dailyBlocks.map((b) =>
+    b.id === 'flow' ? { ...b, minutes: flowMinutes } : b
+  );
 }
 
 export function reconcileBlockStatuses(
