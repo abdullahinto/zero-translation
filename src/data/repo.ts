@@ -399,11 +399,31 @@ export async function attachBlockSession(
 // Phase 2-5 Collection Repositories
 // ============================================================================
 
+/**
+ * Recursively removes keys whose value is `undefined` because Firestore
+ * rejects `undefined` anywhere inside document payloads.
+ */
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export async function saveSubmission(
   scope: RepoScope,
   submission: Omit<SubmissionDoc, 'id'>
 ): Promise<string> {
-  const ref = await addDoc(scopedCol(scope, 'submissions'), submission);
+  const ref = await addDoc(scopedCol(scope, 'submissions'), stripUndefined(submission));
   return ref.id;
 }
 
@@ -421,7 +441,9 @@ export async function updateSubmission(
   submissionId: string,
   patch: Partial<SubmissionDoc>
 ): Promise<void> {
-  await setDoc(scopedDoc(scope, 'submissions', submissionId), patch, { merge: true });
+  await setDoc(scopedDoc(scope, 'submissions', submissionId), stripUndefined(patch), {
+    merge: true,
+  });
 }
 
 export async function getRecentScenarioTitles(
@@ -464,7 +486,7 @@ export async function addErrorLog(
   scope: RepoScope,
   entry: Omit<ErrorLogDoc, 'id'>
 ): Promise<string> {
-  const ref = await addDoc(scopedCol(scope, 'errors'), entry);
+  const ref = await addDoc(scopedCol(scope, 'errors'), stripUndefined(entry));
   return ref.id;
 }
 
@@ -480,7 +502,7 @@ export async function addErrorLogsBatch(
 
   for (const entry of entries) {
     const docRef = doc(col);
-    batch.set(docRef, entry);
+    batch.set(docRef, stripUndefined(entry));
     ids.push(docRef.id);
   }
 
@@ -603,11 +625,14 @@ export async function saveStoryDraftAndFinal(
   if (snap.exists()) {
     const existing = snap.data() as StoryDoc;
     const drafts = [...(existing.drafts ?? []), draft];
-    await setDoc(ref, {
-      ...existing,
-      drafts,
-      finalText: finalText.trim() || existing.finalText,
-    });
+    await setDoc(
+      ref,
+      stripUndefined({
+        ...existing,
+        drafts,
+        finalText: finalText.trim() || existing.finalText,
+      })
+    );
   } else {
     const fresh: StoryDoc = {
       id: storyId,
@@ -618,7 +643,7 @@ export async function saveStoryDraftAndFinal(
       drafts: [draft],
       finalText: finalText.trim(),
     };
-    await setDoc(ref, fresh);
+    await setDoc(ref, stripUndefined(fresh));
   }
 }
 
@@ -626,7 +651,7 @@ export async function addSpeakingLog(
   scope: RepoScope,
   entry: Omit<SpeakingLogDoc, 'id'>
 ): Promise<string> {
-  const ref = await addDoc(scopedCol(scope, 'speakingLogs'), entry);
+  const ref = await addDoc(scopedCol(scope, 'speakingLogs'), stripUndefined(entry));
   return ref.id;
 }
 
@@ -634,7 +659,9 @@ export async function saveDailyMetric(
   scope: RepoScope,
   metric: DailyMetricDoc
 ): Promise<void> {
-  await setDoc(scopedDoc(scope, 'metrics', metric.dayKey), metric, { merge: true });
+  await setDoc(scopedDoc(scope, 'metrics', metric.dayKey), stripUndefined(metric), {
+    merge: true,
+  });
 }
 
 export async function getDailyMetric(
@@ -668,7 +695,7 @@ export async function upsertDailyMetric(
     completedDays.add(patch.completedProgramDay);
   }
 
-  const merged: DailyMetricDoc = {
+  const merged = stripUndefined<DailyMetricDoc>({
     dayKey,
     programDaysCompleted: Array.from(completedDays).sort((a, b) => a - b),
     wordsWritten: (existing?.wordsWritten ?? 0) + (patch.addWords ?? 0),
@@ -697,7 +724,7 @@ export async function upsertDailyMetric(
       patch.writingMinutes !== undefined
         ? patch.writingMinutes
         : existing?.writingMinutes,
-  };
+  });
 
   await setDoc(scopedDoc(scope, 'metrics', dayKey), merged, { merge: true });
   return merged;

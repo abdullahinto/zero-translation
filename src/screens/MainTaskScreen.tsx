@@ -480,9 +480,13 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
         prompt: scenario,
         text: '',
         essayTitle: '',
-        toneStepIndex: scenario.kind === 'tone_lab' ? 0 : undefined,
-        toneStartedAt: scenario.kind === 'tone_lab' ? [now, null, null] : undefined,
-        toneTexts: scenario.kind === 'tone_lab' ? ['', '', ''] : undefined,
+        ...(scenario.kind === 'tone_lab'
+          ? {
+              toneStepIndex: 0,
+              toneStartedAt: [now, null, null],
+              toneTexts: ['', '', ''],
+            }
+          : {}),
         startedAt: now,
         submittedAt: null,
         timeLimitSec: scenario.timeLimitSec,
