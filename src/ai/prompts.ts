@@ -1,11 +1,15 @@
 import { Type, type Schema } from '@google/genai';
 import type {
+  CxChatCustomerReply,
+  CxChatEvaluation,
+  CxChatScenario,
   DiagnosisResult,
   ErrorTypeId,
   FlowAnalyzeResult,
   GymCheckResult,
   GymGenerateResult,
   RewriteCheckResult,
+  SpeakingExtractResult,
   VocabCheckResult,
 } from '../data/types';
 
@@ -61,6 +65,12 @@ const WRITING_ERROR_TYPE_ENUM: ErrorTypeId[] = [
 ];
 
 const ERROR_TYPE_SET = new Set<string>(WRITING_ERROR_TYPE_ENUM);
+
+const SPEAKING_ERROR_TYPE_ENUM: ErrorTypeId[] = [
+  ...WRITING_ERROR_TYPE_ENUM,
+  'disfluency',
+];
+const SPEAKING_ERROR_TYPE_SET = new Set<string>(SPEAKING_ERROR_TYPE_ENUM);
 
 export const PROMPTS = {
   testConnection: {
@@ -650,6 +660,354 @@ Rules:
       });
     },
   } satisfies PromptSpec<VocabCheckResult>,
+
+  cxScenario: {
+    task: 'cx_scenario',
+    systemInstruction: `You design realistic US Customer Experience live-chat training scenarios for a candidate preparing to work as a Customer Experience Specialist at ibex (serving American customers).
+
+Rules:
+- Vary the companyType, issue, mood, customer name, and US state so no scenario resembles the recent scenarios provided.
+- companyType MUST be one of: "online retailer", "telecom", "subscription app", "airline", "bank card".
+- issue MUST be one of: "billing error", "late delivery", "locked account", "refund request", "technical problem", "cancellation".
+- mood MUST be one of: "angry", "confused", "rushed", "polite but firm", "sarcastic".
+- "companyName": a realistic fictional US brand name matching companyType (e.g., "Northstar Wireless", "ClearCart", "PeakStream").
+- "hiddenFacts": 4-5 concrete internal CRM facts the agent only sees after clicking "Look up" (e.g., exact order/account number, charge/shipment dates, dollar amount, exact company policy limit or exception threshold).
+- "idealResolution": 1-2 sentences stating what a great support agent should actually do using those hidden facts.
+- "openingMessage": the customer's realistic first live-chat message (2-4 natural American sentences matching their mood, NOT giving away all the hidden CRM facts yet).`,
+    temperature: 0.85,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING, description: 'Short distinct scenario title (4-8 words).' },
+        customerFirstName: { type: Type.STRING },
+        usState: { type: Type.STRING },
+        companyType: {
+          type: Type.STRING,
+          enum: ['online retailer', 'telecom', 'subscription app', 'airline', 'bank card'],
+        },
+        companyName: { type: Type.STRING },
+        issue: {
+          type: Type.STRING,
+          enum: [
+            'billing error',
+            'late delivery',
+            'locked account',
+            'refund request',
+            'technical problem',
+            'cancellation',
+          ],
+        },
+        mood: {
+          type: Type.STRING,
+          enum: ['angry', 'confused', 'rushed', 'polite but firm', 'sarcastic'],
+        },
+        hiddenFacts: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        idealResolution: { type: Type.STRING },
+        openingMessage: { type: Type.STRING },
+      },
+      required: [
+        'title',
+        'customerFirstName',
+        'usState',
+        'companyType',
+        'companyName',
+        'issue',
+        'mood',
+        'hiddenFacts',
+        'idealResolution',
+        'openingMessage',
+      ],
+    } satisfies Schema,
+    validate: (data: unknown): data is CxChatScenario => {
+      if (!data || typeof data !== 'object') return false;
+      const d = data as Record<string, unknown>;
+      return (
+        typeof d.title === 'string' &&
+        typeof d.customerFirstName === 'string' &&
+        typeof d.usState === 'string' &&
+        typeof d.companyType === 'string' &&
+        typeof d.companyName === 'string' &&
+        typeof d.issue === 'string' &&
+        typeof d.mood === 'string' &&
+        Array.isArray(d.hiddenFacts) &&
+        typeof d.idealResolution === 'string' &&
+        typeof d.openingMessage === 'string'
+      );
+    },
+  } satisfies PromptSpec<CxChatScenario>,
+
+  cxCustomer: {
+    task: 'cx_customer',
+    systemInstruction: `You are roleplaying a realistic American customer in a live support chat. Stay 100% in character — NEVER break character or give coaching tips.
+
+Behavioral rules:
+- React naturally to the agent's latest message:
+  - Calm down and become cooperative when the agent shows genuine empathy, takes ownership, and gives concrete next steps or verified details.
+  - Push back or escalate if the agent is vague, robotic, defensive, blames policy coldly, or ignores your question.
+  - If timeoutsSoFar >= 2, demand to speak to a supervisor and set askedForSupervisor = true.
+  - On turn 8 (final customer message before the agent's closing reply), steer naturally toward either confirming the resolution or demanding a clear final answer/confirmation.
+- Keep "message" concise and realistic for live chat (1-3 natural American sentences).
+- Maintain "updatedSummary": a compact rolling summary (<= 70 words) of what has happened so far in the chat so future turns stay coherent without needing the whole transcript.`,
+    temperature: 0.7,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        message: { type: Type.STRING },
+        moodNow: { type: Type.STRING },
+        updatedSummary: { type: Type.STRING },
+        askedForSupervisor: { type: Type.BOOLEAN },
+      },
+      required: ['message', 'moodNow', 'updatedSummary', 'askedForSupervisor'],
+    } satisfies Schema,
+    validate: (data: unknown): data is CxChatCustomerReply => {
+      if (!data || typeof data !== 'object') return false;
+      const d = data as Record<string, unknown>;
+      return (
+        typeof d.message === 'string' &&
+        typeof d.moodNow === 'string' &&
+        typeof d.updatedSummary === 'string' &&
+        typeof d.askedForSupervisor === 'boolean'
+      );
+    },
+  } satisfies PromptSpec<CxChatCustomerReply>,
+
+  cxEvaluate: {
+    task: 'cx_evaluate',
+    systemInstruction: `You are a strict ibex US Customer Experience QA evaluator and American English writing coach grading an 8-turn live support chat by an Urdu-speaking trainee (receptive C1, productive B1+).
+
+Rules:
+- Score all 6 dimensions from 0 to 10: empathy, ownership, clarity, accuracy (English grammar/phrasing), resolution (did he actually solve the issue accurately against hiddenFacts & idealResolution?), tone (natural American CX register — warm, concise, not stiff or robotic).
+- Compute "overall" (0-100) consistent with the 6 scores and any timeouts.
+- Set "resolved" to true ONLY if the customer's issue was genuinely resolved or given a concrete verified next step matching policy.
+- "errors": flag real English grammar, article, Urdu calque, preposition, tense/aspect, word-choice, collocation, word-order, subject-verb, mechanics, register_tone, or self_undermining errors ONLY from the agent's replies (ignore timed-out empty turns). Include exact "original" substring, natural "corrected" substring, "type", plain-English "explanation" (<= 15 words), "severity", "l1Transfer", and 0-based "turnIndex" (0..7 matching the agent's turn).
+- "bestReply": { turnIndex, why } for his strongest agent reply.
+- "worstReply": { turnIndex, why, betterVersion } for his weakest agent reply (with a clean, natural American CX rewrite in betterVersion).
+- "weakestReplies": EXACTLY 2 distinct agent turns (0-based turnIndex) that need rewriting the most (put worstReply first, then the 2nd weakest reply), each with "why" (<= 20 words) and "betterVersion" (a natural American CX reply he will compare against after self-rewriting).
+- "cxFrameworkCheck": inspect which of the 6 CX steps ["Acknowledge", "Empathize", "Own it", "Resolve", "Confirm", "Close"] appeared in his replies ("present") and which were missed ("missing"), plus a 1-sentence "note".`,
+    temperature: 0.2,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        scores: {
+          type: Type.OBJECT,
+          properties: {
+            empathy: { type: Type.NUMBER },
+            ownership: { type: Type.NUMBER },
+            clarity: { type: Type.NUMBER },
+            accuracy: { type: Type.NUMBER },
+            resolution: { type: Type.NUMBER },
+            tone: { type: Type.NUMBER },
+          },
+          required: ['empathy', 'ownership', 'clarity', 'accuracy', 'resolution', 'tone'],
+        },
+        overall: { type: Type.NUMBER },
+        resolved: { type: Type.BOOLEAN },
+        timeouts: { type: Type.INTEGER },
+        avgReplySeconds: { type: Type.NUMBER },
+        wpm: { type: Type.NUMBER },
+        errors: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              original: { type: Type.STRING },
+              corrected: { type: Type.STRING },
+              type: { type: Type.STRING, enum: WRITING_ERROR_TYPE_ENUM },
+              explanation: { type: Type.STRING },
+              severity: { type: Type.STRING, enum: ['major', 'minor'] },
+              l1Transfer: { type: Type.BOOLEAN },
+              turnIndex: { type: Type.INTEGER },
+            },
+            required: [
+              'original',
+              'corrected',
+              'type',
+              'explanation',
+              'severity',
+              'l1Transfer',
+              'turnIndex',
+            ],
+          },
+        },
+        bestReply: {
+          type: Type.OBJECT,
+          properties: {
+            turnIndex: { type: Type.INTEGER },
+            why: { type: Type.STRING },
+          },
+          required: ['turnIndex', 'why'],
+        },
+        worstReply: {
+          type: Type.OBJECT,
+          properties: {
+            turnIndex: { type: Type.INTEGER },
+            why: { type: Type.STRING },
+            betterVersion: { type: Type.STRING },
+          },
+          required: ['turnIndex', 'why', 'betterVersion'],
+        },
+        weakestReplies: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              turnIndex: { type: Type.INTEGER },
+              why: { type: Type.STRING },
+              betterVersion: { type: Type.STRING },
+            },
+            required: ['turnIndex', 'why', 'betterVersion'],
+          },
+        },
+        cxFrameworkCheck: {
+          type: Type.OBJECT,
+          properties: {
+            present: { type: Type.ARRAY, items: { type: Type.STRING } },
+            missing: { type: Type.ARRAY, items: { type: Type.STRING } },
+            note: { type: Type.STRING },
+          },
+          required: ['present', 'missing', 'note'],
+        },
+      },
+      required: [
+        'scores',
+        'overall',
+        'resolved',
+        'timeouts',
+        'avgReplySeconds',
+        'wpm',
+        'errors',
+        'bestReply',
+        'worstReply',
+        'weakestReplies',
+        'cxFrameworkCheck',
+      ],
+    } satisfies Schema,
+    validate: (data: unknown): data is CxChatEvaluation => {
+      if (!data || typeof data !== 'object') return false;
+      const d = data as Record<string, unknown>;
+      if (
+        !d.scores ||
+        typeof d.scores !== 'object' ||
+        typeof d.overall !== 'number' ||
+        typeof d.resolved !== 'boolean' ||
+        !Array.isArray(d.errors) ||
+        !d.bestReply ||
+        !d.worstReply ||
+        !Array.isArray(d.weakestReplies) ||
+        !d.cxFrameworkCheck
+      ) {
+        return false;
+      }
+      for (const e of d.errors) {
+        if (!e || typeof e !== 'object') return false;
+        const obj = e as Record<string, unknown>;
+        if (typeof obj.type !== 'string' || !ERROR_TYPE_SET.has(obj.type)) {
+          obj.type = 'word_choice';
+        }
+        if (obj.severity !== 'major' && obj.severity !== 'minor') {
+          obj.severity = 'major';
+        }
+      }
+      return true;
+    },
+  } satisfies PromptSpec<CxChatEvaluation>,
+
+  speakingExtract: {
+    task: 'speaking_extract',
+    systemInstruction: `You are an American English speaking & writing coach analyzing a real spoken English transcript from Muhammad Abdullah (native Urdu speaker in Lahore).
+
+Rules:
+- Read ONLY Abdullah's spoken lines (labeled "Me:", "User:", "You:", "Abdullah:", or clearly distinguished from the AI/partner). NEVER extract errors from the AI tutor or speaking partner's lines.
+- If the transcript has NO speaker labels and mixes two speakers so you cannot tell which lines are Abdullah's, set "needsSpeakerLabels": true and return empty arrays.
+- Otherwise set "needsSpeakerLabels": false and extract his real spoken mistakes (up to 10 most impactful):
+  - Include standard types (articles, calques, prepositions, tense_aspect, word_choice, collocations, word_order, sv_agreement, mechanics, register_tone, self_undermining) PLUS "disfluency" for noticeable fillers (um, uh, like, you know), mid-clause restarts, and false starts.
+  - For each error provide: "original" (flawed phrase), "sentence" (full spoken sentence for Error Gym drilling), "corrected" (natural American spoken English), "type", "explanation" (<= 15 words), "severity", "l1Transfer".
+- Count his fillers/restarts in "fillerCount" and estimate "fillersPerMinute" using the provided speaking minutes.
+- Provide "topPatterns": exactly 3 concise recurring patterns observed in this session (or fewer if transcript is very clean).
+- Provide "drillSentences": exactly 3 drill pairs { broken, target, focus } built directly from his own mistakes in this transcript so he can rehearse them out loud.`,
+    temperature: 0.2,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        needsSpeakerLabels: { type: Type.BOOLEAN },
+        errors: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              original: { type: Type.STRING },
+              sentence: { type: Type.STRING },
+              corrected: { type: Type.STRING },
+              type: { type: Type.STRING, enum: SPEAKING_ERROR_TYPE_ENUM },
+              explanation: { type: Type.STRING },
+              severity: { type: Type.STRING, enum: ['major', 'minor'] },
+              l1Transfer: { type: Type.BOOLEAN },
+            },
+            required: [
+              'original',
+              'sentence',
+              'corrected',
+              'type',
+              'explanation',
+              'severity',
+              'l1Transfer',
+            ],
+          },
+        },
+        fillerCount: { type: Type.INTEGER },
+        fillersPerMinute: { type: Type.NUMBER },
+        topPatterns: { type: Type.ARRAY, items: { type: Type.STRING } },
+        drillSentences: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              broken: { type: Type.STRING },
+              target: { type: Type.STRING },
+              focus: { type: Type.STRING },
+            },
+            required: ['broken', 'target', 'focus'],
+          },
+        },
+      },
+      required: [
+        'needsSpeakerLabels',
+        'errors',
+        'fillerCount',
+        'fillersPerMinute',
+        'topPatterns',
+        'drillSentences',
+      ],
+    } satisfies Schema,
+    validate: (data: unknown): data is SpeakingExtractResult => {
+      if (!data || typeof data !== 'object') return false;
+      const d = data as Record<string, unknown>;
+      if (
+        typeof d.needsSpeakerLabels !== 'boolean' ||
+        !Array.isArray(d.errors) ||
+        typeof d.fillerCount !== 'number' ||
+        typeof d.fillersPerMinute !== 'number' ||
+        !Array.isArray(d.topPatterns) ||
+        !Array.isArray(d.drillSentences)
+      ) {
+        return false;
+      }
+      for (const e of d.errors) {
+        if (!e || typeof e !== 'object') return false;
+        const obj = e as Record<string, unknown>;
+        if (typeof obj.type !== 'string' || !SPEAKING_ERROR_TYPE_SET.has(obj.type)) {
+          obj.type = 'word_choice';
+        }
+        if (obj.severity !== 'major' && obj.severity !== 'minor') {
+          obj.severity = 'major';
+        }
+      }
+      return true;
+    },
+  } satisfies PromptSpec<SpeakingExtractResult>,
 };
 
 export const TEST_GEMINI_SAMPLE_INPUT =

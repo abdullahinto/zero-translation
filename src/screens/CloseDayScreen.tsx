@@ -260,7 +260,8 @@ export const CloseDayScreen: React.FC<CloseDayScreenProps> = ({
 
             {(todayMetric?.flowWpm != null ||
               todayMetric?.gymTotal != null ||
-              todayMetric?.vocabChecked != null) && (
+              todayMetric?.vocabChecked != null ||
+              todayMetric?.speakingMinutes != null) && (
               <div className="mt-5 flex flex-wrap items-center gap-x-8 gap-y-2 border-t border-slate-800 pt-4 font-mono text-xs tabular-nums text-slate-400">
                 {todayMetric?.flowWpm != null && (
                   <span>
@@ -295,6 +296,30 @@ export const CloseDayScreen: React.FC<CloseDayScreenProps> = ({
                     <span className="text-slate-100">
                       {todayMetric.vocabPassed ?? 0}/{todayMetric.vocabChecked} passed
                     </span>
+                  </span>
+                )}
+                {todayMetric?.speakingMinutes != null && (
+                  <span>
+                    Speaking:{' '}
+                    <span className="text-slate-100">
+                      {todayMetric.speakingMinutes} min
+                    </span>
+                    {todayMetric.fillersPerMinute != null && (
+                      <>
+                        {' '}
+                        ·{' '}
+                        <span
+                          className={
+                            todayMetric.fillersPerMinute <=
+                            seed.baseline.day30Targets.fillersPerMinute
+                              ? 'text-emerald-400'
+                              : 'text-amber-400'
+                          }
+                        >
+                          {todayMetric.fillersPerMinute.toFixed(1)} fillers/min
+                        </span>
+                      </>
+                    )}
                   </span>
                 )}
               </div>

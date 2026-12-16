@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Lock, Play } from 'lucide-react';
+import { getSpeakingLogs, type RepoScope } from '../data/repo';
 import { seed } from '../data/seed';
 import type {
   BlockStatus,
@@ -20,8 +21,13 @@ import {
   MAIN_TASK_LABELS,
   MILESTONE_LABELS,
 } from '../engine/day';
+import {
+  computeWeeklyHumanConversations,
+  type WeeklyHumanConversationStats,
+} from '../engine/speaking';
 
 interface TodayScreenProps {
+  scope: RepoScope;
   state: UserStateDoc;
   dayDoc: ProgramDayDoc;
   todayKey: string;
@@ -38,12 +44,36 @@ const STATUS_META: Record<BlockStatus, { label: string; className: string }> = {
 };
 
 export const TodayScreen: React.FC<TodayScreenProps> = ({
+  scope,
   state,
   dayDoc,
   todayKey,
   startingBlockId,
   onStartBlock,
 }) => {
+  const [weeklySpeaking, setWeeklySpeaking] =
+    useState<WeeklyHumanConversationStats | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadSpeaking = async () => {
+      try {
+        const logs = await getSpeakingLogs(scope);
+        if (!cancelled) {
+          setWeeklySpeaking(
+            computeWeeklyHumanConversations(logs, todayKey, dayDoc.programDay)
+          );
+        }
+      } catch {
+        // non-critical summary
+      }
+    };
+    void loadSpeaking();
+    return () => {
+      cancelled = true;
+    };
+  }, [scope, todayKey, dayDoc.programDay]);
+
   const phase = getPhaseForDay(dayDoc.programDay);
   const sprintWeek = getSprintWeekForDay(dayDoc.programDay);
   const theme = getThemeForDay(dayDoc.programDay);
@@ -208,6 +238,20 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
                 {state.longestStreak}d
               </dd>
             </div>
+            {weeklySpeaking?.showTarget && (
+              <div className="flex items-baseline justify-between gap-4">
+                <dt className="text-slate-400">Human convos (7d)</dt>
+                <dd
+                  className={`font-mono font-semibold tabular-nums ${
+                    weeklySpeaking.humanConversationsCount >= weeklySpeaking.target
+                      ? 'text-emerald-400'
+                      : 'text-amber-400'
+                  }`}
+                >
+                  {weeklySpeaking.humanConversationsCount} / {weeklySpeaking.target} target
+                </dd>
+              </div>
+            )}
           </dl>
 
           {focusErrorLabels.length > 0 && (

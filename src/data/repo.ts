@@ -508,6 +508,29 @@ export async function getRecentScenarioTitles(
   return titles;
 }
 
+export async function getRecentCxScenarioSummaries(
+  scope: RepoScope,
+  maxCount: number = 10
+): Promise<string[]> {
+  const snap = await getDocs(scopedCol(scope, 'submissions'));
+  const docs = snap.docs
+    .map((d) => d.data() as SubmissionDoc)
+    .filter((s) => s.kind === 'cx_chat')
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+
+  const summaries: string[] = [];
+  for (const sub of docs) {
+    const scen = sub.cxChatState?.scenario;
+    if (scen) {
+      summaries.push(
+        `${scen.title} (${scen.companyType}, ${scen.issue}, ${scen.mood}, ${scen.customerFirstName} from ${scen.usState})`
+      );
+    }
+    if (summaries.length >= maxCount) break;
+  }
+  return summaries;
+}
+
 export async function getSubmissionsForProgramDay(
   scope: RepoScope,
   attempt: number,
@@ -698,6 +721,13 @@ export async function addSpeakingLog(
   return ref.id;
 }
 
+export async function getSpeakingLogs(scope: RepoScope): Promise<SpeakingLogDoc[]> {
+  const snap = await getDocs(scopedCol(scope, 'speakingLogs'));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<SpeakingLogDoc, 'id'>) }))
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+}
+
 export async function saveDailyMetric(
   scope: RepoScope,
   metric: DailyMetricDoc
@@ -730,13 +760,41 @@ export async function getPreviousDailyMetric(
 export async function upsertDailyMetric(
   scope: RepoScope,
   dayKey: string,
-  patch: Partial<DailyMetricDoc> & { addWords?: number; addErrors?: number; completedProgramDay?: number }
+  patch: Partial<DailyMetricDoc> & {
+    addWords?: number;
+    addErrors?: number;
+    addSpeakingMinutes?: number;
+    addHumanMinutes?: number;
+    addAiMinutes?: number;
+    completedProgramDay?: number;
+  }
 ): Promise<DailyMetricDoc> {
   const existing = await getDailyMetric(scope, dayKey);
   const completedDays = new Set<number>(existing?.programDaysCompleted ?? []);
   if (patch.completedProgramDay !== undefined) {
     completedDays.add(patch.completedProgramDay);
   }
+
+  const nextSpeakingMinutes =
+    patch.speakingMinutes !== undefined
+      ? patch.speakingMinutes
+      : patch.addSpeakingMinutes !== undefined
+        ? (existing?.speakingMinutes ?? 0) + patch.addSpeakingMinutes
+        : existing?.speakingMinutes;
+
+  const nextHumanMinutes =
+    patch.humanMinutes !== undefined
+      ? patch.humanMinutes
+      : patch.addHumanMinutes !== undefined
+        ? (existing?.humanMinutes ?? 0) + patch.addHumanMinutes
+        : existing?.humanMinutes;
+
+  const nextAiMinutes =
+    patch.aiMinutes !== undefined
+      ? patch.aiMinutes
+      : patch.addAiMinutes !== undefined
+        ? (existing?.aiMinutes ?? 0) + patch.addAiMinutes
+        : existing?.aiMinutes;
 
   const merged = stripUndefined<DailyMetricDoc>({
     dayKey,
@@ -783,10 +841,13 @@ export async function upsertDailyMetric(
       patch.vocabPassed !== undefined
         ? patch.vocabPassed
         : (existing?.vocabPassed ?? null),
-    speakingMinutes:
-      patch.speakingMinutes !== undefined
-        ? patch.speakingMinutes
-        : existing?.speakingMinutes,
+    speakingMinutes: nextSpeakingMinutes,
+    humanMinutes: nextHumanMinutes,
+    aiMinutes: nextAiMinutes,
+    fillersPerMinute:
+      patch.fillersPerMinute !== undefined
+        ? patch.fillersPerMinute
+        : (existing?.fillersPerMinute ?? null),
     writingMinutes:
       patch.writingMinutes !== undefined
         ? patch.writingMinutes

@@ -26,6 +26,7 @@ import {
 import { ALLOWED_EMAIL, isFirebaseConfigured } from './firebase/config';
 import { BlockPlaceholderScreen } from './screens/BlockPlaceholderScreen';
 import { CloseDayScreen } from './screens/CloseDayScreen';
+import { CxChatScreen } from './screens/CxChatScreen';
 import { ErrorGymScreen } from './screens/ErrorGymScreen';
 import { FlowModeScreen } from './screens/FlowModeScreen';
 import { ForgeScreen } from './screens/ForgeScreen';
@@ -33,6 +34,7 @@ import { MainTaskScreen } from './screens/MainTaskScreen';
 import { ProgramMapScreen } from './screens/ProgramMapScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { SignInScreen } from './screens/SignInScreen';
+import { SpeakingImportScreen } from './screens/SpeakingImportScreen';
 import { TodayScreen } from './screens/TodayScreen';
 import { VocabForgeScreen } from './screens/VocabForgeScreen';
 
@@ -522,16 +524,40 @@ export default function App() {
                 completingBlock={completingBlock}
               />
             ) : activeBlockSpec.id === 'main' ? (
-              <MainTaskScreen
+              activeDayDoc.mainTaskType === 'cx_chat' ? (
+                <CxChatScreen
+                  scope={scope}
+                  dayDoc={activeDayDoc}
+                  todayKey={todayKey}
+                  onDayDocUpdated={(nextDoc) => {
+                    setActiveDayDoc(nextDoc);
+                    setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                  }}
+                  onBack={() => setActiveBlockId(null)}
+                  onCompleteMainBlock={(refId) => handleMarkBlockDone(refId)}
+                  completingBlock={completingBlock}
+                />
+              ) : (
+                <MainTaskScreen
+                  scope={scope}
+                  dayDoc={activeDayDoc}
+                  todayKey={todayKey}
+                  onDayDocUpdated={(nextDoc) => {
+                    setActiveDayDoc(nextDoc);
+                    setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                  }}
+                  onBack={() => setActiveBlockId(null)}
+                  onCompleteMainBlock={(refId) => handleMarkBlockDone(refId)}
+                  completingBlock={completingBlock}
+                />
+              )
+            ) : activeBlockSpec.id === 'speaking_import' ? (
+              <SpeakingImportScreen
                 scope={scope}
                 dayDoc={activeDayDoc}
                 todayKey={todayKey}
-                onDayDocUpdated={(nextDoc) => {
-                  setActiveDayDoc(nextDoc);
-                  setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
-                }}
                 onBack={() => setActiveBlockId(null)}
-                onCompleteMainBlock={(refId) => handleMarkBlockDone(refId)}
+                onCompleteSpeakingBlock={(refId) => handleMarkBlockDone(refId)}
                 completingBlock={completingBlock}
               />
             ) : activeBlockSpec.id === 'close' ? (
@@ -554,6 +580,7 @@ export default function App() {
             )
           ) : activeTab === 'today' ? (
             <TodayScreen
+              scope={scope}
               state={userState}
               dayDoc={activeDayDoc}
               todayKey={todayKey}

@@ -16,6 +16,7 @@ export const BUILT_MAIN_TASK_TYPES = new Set<BuiltMainTaskType>([
   'story_star',
   'email',
   'cx_email',
+  'cx_chat',
   'tone_lab',
   'essay',
   'interview_answer',
@@ -79,6 +80,13 @@ export function getMainTaskMetadata(taskType: BuiltMainTaskType): {
         timeLimitSec: 10 * 60,
         targetWordsMin: 80,
         targetWordsMax: 160,
+        frameworkId: 'CX',
+      };
+    case 'cx_chat':
+      return {
+        timeLimitSec: 15 * 60,
+        targetWordsMin: 160,
+        targetWordsMax: 360,
         frameworkId: 'CX',
       };
     case 'tone_lab':

@@ -309,6 +309,7 @@ export type BuiltMainTaskType =
   | 'story_star'
   | 'email'
   | 'cx_email'
+  | 'cx_chat'
   | 'tone_lab'
   | 'essay'
   | 'interview_answer';
@@ -411,6 +412,174 @@ export interface SubmissionDoc {
   gymState?: GymSessionState | null;
   // Vocab Forge fields
   vocabState?: VocabSessionState | null;
+  // CX Chat Simulator fields
+  cxChatState?: CxChatSessionState | null;
+}
+
+// ============================================================================
+// Phase 4: CX Chat Simulator Types
+// ============================================================================
+
+export type CxCompanyType =
+  | 'online retailer'
+  | 'telecom'
+  | 'subscription app'
+  | 'airline'
+  | 'bank card';
+
+export type CxIssueType =
+  | 'billing error'
+  | 'late delivery'
+  | 'locked account'
+  | 'refund request'
+  | 'technical problem'
+  | 'cancellation';
+
+export type CxCustomerMood =
+  | 'angry'
+  | 'confused'
+  | 'rushed'
+  | 'polite but firm'
+  | 'sarcastic';
+
+export interface CxChatScenario {
+  title: string;
+  customerFirstName: string;
+  usState: string;
+  companyType: CxCompanyType;
+  companyName: string;
+  issue: CxIssueType;
+  mood: CxCustomerMood;
+  hiddenFacts: string[];
+  idealResolution: string;
+  openingMessage: string;
+}
+
+export interface CxChatTurn {
+  turnNumber: number; // 1..8
+  customerMessage: string;
+  customerMoodNow: string;
+  agentReply: string;
+  timedOut: boolean;
+  replySeconds: number;
+  lookupUsedOnTurn: boolean;
+  wordCount: number;
+}
+
+export interface CxChatCustomerReply {
+  message: string;
+  moodNow: string;
+  updatedSummary: string;
+  askedForSupervisor: boolean;
+}
+
+export interface CxChatScores {
+  empathy: number;
+  ownership: number;
+  clarity: number;
+  accuracy: number;
+  resolution: number;
+  tone: number;
+}
+
+export interface CxChatDiagnosedError {
+  original: string;
+  corrected: string;
+  type: ErrorTypeId;
+  explanation: string;
+  severity: 'major' | 'minor';
+  l1Transfer: boolean;
+  turnIndex: number; // 0-based index into agent turns (0..7)
+}
+
+export interface CxChatReplyHighlight {
+  turnIndex: number; // 0-based
+  why: string;
+  betterVersion?: string;
+}
+
+export interface CxChatEvaluation {
+  scores: CxChatScores;
+  overall: number;
+  resolved: boolean;
+  timeouts: number;
+  avgReplySeconds: number;
+  wpm: number;
+  errors: CxChatDiagnosedError[];
+  bestReply: { turnIndex: number; why: string };
+  worstReply: { turnIndex: number; why: string; betterVersion: string };
+  weakestReplies: { turnIndex: number; why: string; betterVersion: string }[];
+  cxFrameworkCheck: {
+    present: string[];
+    missing: string[];
+    note: string;
+  };
+}
+
+export interface CxChatRewriteItem {
+  turnIndex: number;
+  customerPrompt: string;
+  originalReply: string;
+  whyWeak: string;
+  betterVersion: string;
+  draft: string;
+  attemptsUsed: number;
+  fixed: boolean;
+  revealed: boolean;
+  lastNote: string | null;
+}
+
+export interface CxChatSessionState {
+  phase: 'brief' | 'chatting' | 'evaluating' | 'evaluated' | 'rewriting' | 'native';
+  scenario: CxChatScenario;
+  turns: CxChatTurn[];
+  currentTurnNumber: number; // 1..8
+  currentCustomerMessage: string;
+  currentCustomerMood: string;
+  currentTurnStartedAt: number | null;
+  currentTurnPenaltySec: number;
+  lookupRevealed: boolean;
+  rollingSummary: string;
+  timeoutsCount: number;
+  askedForSupervisor: boolean;
+  evaluation: CxChatEvaluation | null;
+  rewriteItems: CxChatRewriteItem[];
+}
+
+// ============================================================================
+// Phase 4: Speaking Log Import Types
+// ============================================================================
+
+export type SpeakingTool =
+  | 'ChatGPT voice'
+  | 'Gemini Live'
+  | 'Claude'
+  | 'human partner'
+  | 'other';
+
+export interface SpeakingExtractedError {
+  original: string;
+  sentence: string;
+  corrected: string;
+  type: ErrorTypeId;
+  explanation: string;
+  severity: 'major' | 'minor';
+  l1Transfer: boolean;
+}
+
+export interface SpeakingDrillSentence {
+  broken: string;
+  target: string;
+  focus: string;
+}
+
+export interface SpeakingExtractResult {
+  needsSpeakerLabels: boolean;
+  errors: SpeakingExtractedError[];
+  fillerCount: number;
+  fillersPerMinute: number;
+  topPatterns: string[];
+  drillSentences: SpeakingDrillSentence[];
 }
 
 export interface FlowTaggedError {
@@ -522,6 +691,7 @@ export interface ErrorLogDoc {
   corrected: string;
   explanation: string;
   source: 'writing' | 'speaking' | 'gym';
+  context?: string;
   flow?: boolean;
   submissionId: string | null;
   programDay: number;
@@ -572,10 +742,16 @@ export interface StoryDoc {
 export interface SpeakingLogDoc {
   id?: string;
   dayKey: string;
+  programDay?: number;
   minutes: number;
   partner: 'ai' | 'human';
   tool: string;
   transcript: string;
+  tutorFeedback?: string;
+  wordCount?: number;
+  fillersPerMinute?: number;
+  topPatterns?: string[];
+  drillSentences?: SpeakingDrillSentence[];
   extractedErrorIds: string[];
   createdAt?: number;
 }
@@ -596,5 +772,8 @@ export interface DailyMetricDoc {
   vocabChecked?: number | null;
   vocabPassed?: number | null;
   speakingMinutes?: number;
+  humanMinutes?: number;
+  aiMinutes?: number;
+  fillersPerMinute?: number | null;
   writingMinutes?: number;
 }
