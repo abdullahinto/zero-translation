@@ -20,6 +20,7 @@ export const BUILT_MAIN_TASK_TYPES = new Set<BuiltMainTaskType>([
   'tone_lab',
   'essay',
   'interview_answer',
+  'ibex_final_prep',
 ]);
 
 export function isMainTaskTypeBuilt(taskType: string): taskType is BuiltMainTaskType {
@@ -109,6 +110,13 @@ export function getMainTaskMetadata(taskType: BuiltMainTaskType): {
         targetWordsMin: 100,
         targetWordsMax: 180,
         frameworkId: 'PREP',
+      };
+    case 'ibex_final_prep':
+      return {
+        timeLimitSec: 30 * 60,
+        targetWordsMin: 10,
+        targetWordsMax: 35,
+        frameworkId: 'STAR',
       };
   }
 }

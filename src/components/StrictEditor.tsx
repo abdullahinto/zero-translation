@@ -12,6 +12,8 @@ export interface StrictEditorProps {
   minRows?: number;
   ariaLabel?: string;
   className?: string;
+  showWordCount?: boolean;
+  onFocus?: () => void;
 }
 
 export function countWords(text: string): number {
@@ -41,6 +43,8 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
   minRows = 8,
   ariaLabel = 'Writing editor',
   className = '',
+  showWordCount = true,
+  onFocus,
 }) => {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [idleSeconds, setIdleSeconds] = useState(0);
@@ -237,6 +241,7 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
           onBeforeInput={handleBeforeInput}
           onFocus={() => {
             if (disableBackspace) collapseSelectionToEnd();
+            onFocus?.();
           }}
           rows={minRows}
           readOnly={readOnly}
@@ -266,31 +271,37 @@ export const StrictEditor: React.FC<StrictEditorProps> = ({
         )}
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-        <div className="flex items-center gap-2">
-          <span className="font-mono tabular-nums text-slate-300">
-            {wordCount} {wordCount === 1 ? 'word' : 'words'}
-          </span>
-          {disableBackspace && (
-            <>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="text-amber-400/90">Forward-only · Backspace locked</span>
-            </>
-          )}
-          {readOnly && (
-            <>
-              <span aria-hidden="true" className="text-slate-600">·</span>
-              <span className="text-red-400">Read-only</span>
-            </>
+      {(showWordCount || disableBackspace || readOnly || showIdleWarning) && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <div className="flex items-center gap-2">
+            {showWordCount && (
+              <span className="font-mono tabular-nums text-slate-300">
+                {wordCount} {wordCount === 1 ? 'word' : 'words'}
+              </span>
+            )}
+            {disableBackspace && (
+              <>
+                {showWordCount && <span aria-hidden="true" className="text-slate-600">·</span>}
+                <span className="text-amber-400/90">Forward-only · Backspace locked</span>
+              </>
+            )}
+            {readOnly && (
+              <>
+                {(showWordCount || disableBackspace) && (
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                )}
+                <span className="text-red-400">Read-only</span>
+              </>
+            )}
+          </div>
+
+          {showIdleWarning && (
+            <span className="font-mono tabular-nums text-red-400">
+              Idle {idleSeconds}s — keep typing
+            </span>
           )}
         </div>
-
-        {showIdleWarning && (
-          <span className="font-mono tabular-nums text-red-400">
-            Idle {idleSeconds}s — keep typing
-          </span>
-        )}
-      </div>
+      )}
     </div>
   );
 };

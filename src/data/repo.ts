@@ -19,6 +19,7 @@ import type {
   DailyBlockId,
   DailyMetricDoc,
   ErrorLogDoc,
+  MockDoc,
   ProgramDayDoc,
   SpeakingLogDoc,
   StoryDoc,
@@ -547,6 +548,13 @@ export async function getSubmissionsForProgramDay(
     .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
 }
 
+export async function getAllSubmissions(scope: RepoScope): Promise<SubmissionDoc[]> {
+  const snap = await getDocs(scopedCol(scope, 'submissions'));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<SubmissionDoc, 'id'>) }))
+    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+}
+
 export async function addErrorLog(
   scope: RepoScope,
   entry: Omit<ErrorLogDoc, 'id'>
@@ -757,6 +765,29 @@ export async function getPreviousDailyMetric(
   return prior[0] ?? null;
 }
 
+export async function getAllMetrics(scope: RepoScope): Promise<DailyMetricDoc[]> {
+  const snap = await getDocs(scopedCol(scope, 'metrics'));
+  return snap.docs
+    .map((d) => d.data() as DailyMetricDoc)
+    .filter((m) => Boolean(m.dayKey))
+    .sort((a, b) => (a.dayKey < b.dayKey ? -1 : a.dayKey > b.dayKey ? 1 : 0));
+}
+
+export async function saveMockDoc(
+  scope: RepoScope,
+  mockDoc: Omit<MockDoc, 'id'>
+): Promise<string> {
+  const ref = await addDoc(scopedCol(scope, 'mocks'), stripUndefined(mockDoc));
+  return ref.id;
+}
+
+export async function getMockDocs(scope: RepoScope): Promise<MockDoc[]> {
+  const snap = await getDocs(scopedCol(scope, 'mocks'));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<MockDoc, 'id'>) }))
+    .sort((a, b) => (a.completedAt ?? 0) - (b.completedAt ?? 0));
+}
+
 export async function upsertDailyMetric(
   scope: RepoScope,
   dayKey: string,
@@ -873,6 +904,7 @@ export async function resetTestNamespace(uid: string): Promise<void> {
     'stories',
     'speakingLogs',
     'metrics',
+    'mocks',
   ];
 
   for (const colName of collectionsToClear) {

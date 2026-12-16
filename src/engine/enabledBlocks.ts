@@ -4,7 +4,7 @@ export type BlockModuleMode = 'built' | 'placeholder' | 'not_built';
 
 /**
  * Single source of truth for which training modules are built.
- * Phase 4: 'flow', 'gym', 'vocab', 'main' (incl. cx_chat), 'speaking_import', and 'close' are built.
+ * Phase 5: every training block ('flow', 'gym', 'vocab', 'main', 'speaking_import', 'close', 'mock') is built.
  *
  * - 'built': real training module is active
  * - 'placeholder': Phase 1 placeholder screen with timer + "Mark done"
@@ -17,7 +17,7 @@ export const ENABLED_BLOCKS: Record<DailyBlockId, BlockModuleMode> = {
   main: 'built',
   speaking_import: 'built',
   close: 'built',
-  mock: 'not_built',
+  mock: 'built',
 };
 
 export function getBlockModuleMode(blockId: DailyBlockId): BlockModuleMode {

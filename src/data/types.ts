@@ -312,7 +312,8 @@ export type BuiltMainTaskType =
   | 'cx_chat'
   | 'tone_lab'
   | 'essay'
-  | 'interview_answer';
+  | 'interview_answer'
+  | 'ibex_final_prep';
 
 export interface ToneVersionSpec {
   id: 'casual' | 'professional' | 'empathetic';
@@ -414,6 +415,10 @@ export interface SubmissionDoc {
   vocabState?: VocabSessionState | null;
   // CX Chat Simulator fields
   cxChatState?: CxChatSessionState | null;
+  // Phase 5: Weekly Mock & Full Retest fields
+  mockState?: MockSessionState | null;
+  // Phase 5: ibex Final Prep fields
+  ibexPrepState?: IbexFinalPrepState | null;
 }
 
 // ============================================================================
@@ -777,3 +782,181 @@ export interface DailyMetricDoc {
   fillersPerMinute?: number | null;
   writingMinutes?: number;
 }
+
+// ============================================================================
+// Phase 5: Weekly Mock, Day 30 Full Retest, & ibex Final Prep Types
+// ============================================================================
+
+export type MockPhase =
+  | 'brief'
+  | 'error_correction'
+  | 'cx_chat'
+  | 'email'
+  | 'essay'
+  | 'vocab'
+  | 'flow'
+  | 'evaluating'
+  | 'report';
+
+export interface MockErrorCorrectionItem {
+  id: string;
+  sentence: string;
+  isCorrect: boolean;
+  corrected: string;
+  errorType: ErrorTypeId;
+  explanation: string;
+}
+
+export interface MockErrorCorrectionGenerateResult {
+  items: MockErrorCorrectionItem[];
+}
+
+export interface MockErrorCorrectionAnswer {
+  markedCorrect: boolean;
+  rewrite: string;
+}
+
+export interface MockVocabTestItem {
+  vocabId: string;
+  phrase: string;
+  register: string;
+  meaning: string;
+  example: string;
+}
+
+export interface MockSectionScores {
+  errorCorrection: number;
+  cxChat: number;
+  email: number;
+  essay: number;
+  vocab?: number | null;
+  flow?: number | null;
+}
+
+export interface MockTopPattern {
+  type: ErrorTypeId;
+  count: number;
+  summary: string;
+}
+
+export interface MockEvaluatedError {
+  original: string;
+  sentence: string;
+  corrected: string;
+  type: ErrorTypeId;
+  explanation: string;
+  section: 'error_correction' | 'cx_chat' | 'email' | 'essay' | 'vocab' | 'flow';
+  l1Transfer: boolean;
+}
+
+export interface MockRetestCefrSkill {
+  skill: string;
+  cefr: string;
+  evidence: string;
+}
+
+export interface MockEvaluationResult {
+  sectionScores: MockSectionScores;
+  overallScore: number;
+  combinedErrorsPer100Words: number;
+  articleErrorsPer100Words: number;
+  topErrorPatterns: MockTopPattern[];
+  errorCorrectionCorrectCount: number;
+  cxChatAvgReplySeconds: number;
+  cxChatTimeouts: number;
+  flowWpm?: number | null;
+  flowFreezes?: number | null;
+  vocabPassedCount?: number | null;
+  totalWordsWritten: number;
+  sectionNotes: {
+    errorCorrection: string;
+    cxChat: string;
+    email: string;
+    essay: string;
+    vocab?: string;
+    flow?: string;
+  };
+  errors: MockEvaluatedError[];
+  cefrBySkill?: MockRetestCefrSkill[];
+}
+
+export interface MockSessionState {
+  phase: MockPhase;
+  isFullRetest: boolean;
+  examStartedAt: number | null;
+  // Section 1: Error Correction (15 sentences, 10 min)
+  ecItems: MockErrorCorrectionItem[];
+  ecAnswers: Record<string, MockErrorCorrectionAnswer>;
+  ecStartedAt: number | null;
+  ecCompletedAt: number | null;
+  // Section 2: CX Chat (6 turns)
+  cxScenario: CxChatScenario | null;
+  cxTurns: CxChatTurn[];
+  cxCurrentTurnNumber: number;
+  cxCurrentCustomerMessage: string;
+  cxCurrentCustomerMood: string;
+  cxCurrentTurnStartedAt: number | null;
+  cxCurrentTurnPenaltySec: number;
+  cxLookupRevealed: boolean;
+  cxRollingSummary: string;
+  cxTimeoutsCount: number;
+  cxAskedForSupervisor: boolean;
+  cxCompletedAt: number | null;
+  // Section 3: Professional Email (10 min)
+  emailScenario: TaskPromptScenario | null;
+  emailText: string;
+  emailStartedAt: number | null;
+  emailCompletedAt: number | null;
+  // Section 4: PEEL Essay (20 min, 200-300 words)
+  essayScenario: TaskPromptScenario | null;
+  essayTitle: string;
+  essayText: string;
+  essayStartedAt: number | null;
+  essayCompletedAt: number | null;
+  // Section 5 (Full Retest only): 10-item Productive Vocab Test (10 min)
+  vocabItems: MockVocabTestItem[];
+  vocabSentences: Record<string, string>;
+  vocabStartedAt: number | null;
+  vocabCompletedAt: number | null;
+  // Section 6 (Full Retest only): 5-min Flow Mode
+  flowTopicId: string | null;
+  flowTopicPrompt: string | null;
+  flowText: string;
+  flowFreezes: number;
+  flowWpm: number | null;
+  flowStartedAt: number | null;
+  flowCompletedAt: number | null;
+  // Final Evaluation
+  evaluation: MockEvaluationResult | null;
+  savedMockId: string | null;
+  savedToLogs: boolean;
+}
+
+export interface MockDoc {
+  id?: string;
+  kind: 'weekly_mock' | 'full_retest';
+  programDay: number;
+  attempt: number;
+  dayKey: string;
+  startedAt: number;
+  completedAt: number;
+  submissionId: string;
+  evaluation: MockEvaluationResult;
+  ownedVocabCount?: number;
+  recentFillersPerMinute?: number | null;
+}
+
+export interface IbexFinalPrepCard {
+  cardId: string;
+  kind: 'story' | 'interview';
+  title: string;
+  subtitle?: string;
+  referenceText: string;
+  keyPoint: string;
+  done: boolean;
+}
+
+export interface IbexFinalPrepState {
+  cards: IbexFinalPrepCard[];
+}
+

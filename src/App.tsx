@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { BookOpen, CalendarDays, Grid3X3, Settings as SettingsIcon } from 'lucide-react';
+import { BarChart3, BookOpen, CalendarDays, Grid3X3, Settings as SettingsIcon } from 'lucide-react';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ResetNoticeModal } from './components/ResetNoticeModal';
 import {
   bootstrapUserSpace,
@@ -27,10 +28,13 @@ import { ALLOWED_EMAIL, isFirebaseConfigured } from './firebase/config';
 import { BlockPlaceholderScreen } from './screens/BlockPlaceholderScreen';
 import { CloseDayScreen } from './screens/CloseDayScreen';
 import { CxChatScreen } from './screens/CxChatScreen';
+import { DashboardScreen } from './screens/DashboardScreen';
 import { ErrorGymScreen } from './screens/ErrorGymScreen';
 import { FlowModeScreen } from './screens/FlowModeScreen';
 import { ForgeScreen } from './screens/ForgeScreen';
+import { IbexFinalPrepScreen } from './screens/IbexFinalPrepScreen';
 import { MainTaskScreen } from './screens/MainTaskScreen';
+import { MockExamScreen } from './screens/MockExamScreen';
 import { ProgramMapScreen } from './screens/ProgramMapScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { SignInScreen } from './screens/SignInScreen';
@@ -38,7 +42,7 @@ import { SpeakingImportScreen } from './screens/SpeakingImportScreen';
 import { TodayScreen } from './screens/TodayScreen';
 import { VocabForgeScreen } from './screens/VocabForgeScreen';
 
-type NavTab = 'today' | 'forge' | 'map' | 'settings';
+type NavTab = 'today' | 'dashboard' | 'forge' | 'map' | 'settings';
 
 const FIRESTORE_RULES_SNIPPET = `rules_version = '2';
 service cloud.firestore {
@@ -363,6 +367,20 @@ export default function App() {
               type="button"
               onClick={() => {
                 setActiveBlockId(null);
+                setActiveTab('dashboard');
+              }}
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'dashboard'
+                  ? 'text-amber-400'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Dashboard
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveBlockId(null);
                 setActiveTab('forge');
               }}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
@@ -385,7 +403,7 @@ export default function App() {
                   : 'text-slate-400 hover:text-slate-100'
               }`}
             >
-              Program Map
+              Map
             </button>
             <button
               type="button"
@@ -403,8 +421,9 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Single crisp Day indicator */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Optional Install button + crisp Day indicator */}
+          <div className="flex items-center gap-3 shrink-0">
+            <PWAInstallButton compact />
             <span className="font-mono text-xs tabular-nums text-slate-400 whitespace-nowrap">
               {userState ? `Day ${userState.currentProgramDay} / 90` : todayKey}
             </span>
@@ -537,6 +556,19 @@ export default function App() {
                   onCompleteMainBlock={(refId) => handleMarkBlockDone(refId)}
                   completingBlock={completingBlock}
                 />
+              ) : activeDayDoc.mainTaskType === 'ibex_final_prep' ? (
+                <IbexFinalPrepScreen
+                  scope={scope}
+                  dayDoc={activeDayDoc}
+                  todayKey={todayKey}
+                  onDayDocUpdated={(nextDoc) => {
+                    setActiveDayDoc(nextDoc);
+                    setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                  }}
+                  onBack={() => setActiveBlockId(null)}
+                  onCompleteMainBlock={(refId) => handleMarkBlockDone(refId)}
+                  completingBlock={completingBlock}
+                />
               ) : (
                 <MainTaskScreen
                   scope={scope}
@@ -551,6 +583,19 @@ export default function App() {
                   completingBlock={completingBlock}
                 />
               )
+            ) : activeBlockSpec.id === 'mock' ? (
+              <MockExamScreen
+                scope={scope}
+                dayDoc={activeDayDoc}
+                todayKey={todayKey}
+                onDayDocUpdated={(nextDoc) => {
+                  setActiveDayDoc(nextDoc);
+                  setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                }}
+                onBack={() => setActiveBlockId(null)}
+                onCompleteMockBlock={(refId) => handleMarkBlockDone(refId)}
+                completingBlock={completingBlock}
+              />
             ) : activeBlockSpec.id === 'speaking_import' ? (
               <SpeakingImportScreen
                 scope={scope}
@@ -587,6 +632,8 @@ export default function App() {
               startingBlockId={startingBlockId}
               onStartBlock={handleStartBlock}
             />
+          ) : activeTab === 'dashboard' ? (
+            <DashboardScreen scope={scope} state={userState} />
           ) : activeTab === 'forge' ? (
             <ForgeScreen scope={scope} />
           ) : (
@@ -604,7 +651,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-800 bg-[#090D14]/95 backdrop-blur-md md:hidden"
       >
-        <div className="grid h-16 grid-cols-4 items-center">
+        <div className="grid h-16 grid-cols-5 items-center">
           <button
             type="button"
             onClick={() => {
@@ -617,6 +664,20 @@ export default function App() {
           >
             <CalendarDays className="h-5 w-5" />
             <span className="text-[11px] font-medium">Today</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveBlockId(null);
+              setActiveTab('dashboard');
+            }}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-1 transition-colors ${
+              activeTab === 'dashboard' ? 'text-amber-400' : 'text-slate-400'
+            }`}
+          >
+            <BarChart3 className="h-5 w-5" />
+            <span className="text-[11px] font-medium">Stats</span>
           </button>
 
           <button

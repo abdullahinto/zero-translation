@@ -196,7 +196,7 @@ export function getBlockSpecsForDay(programDay: number): DailyBlockDef[] {
     const mockBlock: DailyBlockDef = {
       id: 'mock',
       name: programDay === 30 ? 'Full Retest' : 'Weekly Mock',
-      minutes: 80,
+      minutes: programDay === 30 ? 90 : 75,
     };
     return [flow, mockBlock, speakingImport, close];
   }

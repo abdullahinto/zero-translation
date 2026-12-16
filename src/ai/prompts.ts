@@ -8,6 +8,8 @@ import type {
   FlowAnalyzeResult,
   GymCheckResult,
   GymGenerateResult,
+  MockErrorCorrectionGenerateResult,
+  MockEvaluationResult,
   RewriteCheckResult,
   SpeakingExtractResult,
   VocabCheckResult,
@@ -1008,6 +1010,230 @@ Rules:
       return true;
     },
   } satisfies PromptSpec<SpeakingExtractResult>,
+
+  mockErrorCorrectionGenerate: {
+    task: 'mock_ec_generate',
+    systemInstruction: `You create Section 1 (Error Correction, 15 sentences) of a timed English writing exam for Muhammad Abdullah (19, Lahore; native Urdu speaker; preparing for US Customer Experience Specialist at ibex).
+
+Rules:
+- Generate EXACTLY 15 realistic workplace, customer support, interview, or technology sentences (12-24 words each).
+- Make 11 or 12 sentences contain ONE realistic error heavily weighted toward his top error types provided in the input (especially articles, Urdu calques, prepositions incl. for/since/from, tense/aspect, word choice, collocations, indirect question word order). Set "isCorrect": false, "corrected": full corrected sentence, "errorType": matching fixed error type ID, "explanation": concise 12-word rule.
+- Make 3 or 4 sentences ALREADY clean, natural American English with NO errors. Set "isCorrect": true, "corrected": exact same sentence, "errorType": "mechanics", "explanation": "Already natural, grammatically accurate American English."
+- Shuffle the correct sentences naturally among the flawed sentences so they are unpredictable.
+- Use sequential IDs "ec_1" through "ec_15".`,
+    temperature: 0.65,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        items: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              id: { type: Type.STRING },
+              sentence: { type: Type.STRING },
+              isCorrect: { type: Type.BOOLEAN },
+              corrected: { type: Type.STRING },
+              errorType: { type: Type.STRING, enum: WRITING_ERROR_TYPE_ENUM },
+              explanation: { type: Type.STRING },
+            },
+            required: ['id', 'sentence', 'isCorrect', 'corrected', 'errorType', 'explanation'],
+          },
+        },
+      },
+      required: ['items'],
+    } satisfies Schema,
+    validate: (data: unknown): data is MockErrorCorrectionGenerateResult => {
+      if (!data || typeof data !== 'object') return false;
+      const d = data as Record<string, unknown>;
+      if (!Array.isArray(d.items) || d.items.length < 10) return false;
+      for (const item of d.items) {
+        if (!item || typeof item !== 'object') return false;
+        const obj = item as Record<string, unknown>;
+        if (
+          typeof obj.id !== 'string' ||
+          typeof obj.sentence !== 'string' ||
+          typeof obj.isCorrect !== 'boolean' ||
+          typeof obj.corrected !== 'string' ||
+          typeof obj.explanation !== 'string'
+        ) {
+          return false;
+        }
+        if (typeof obj.errorType !== 'string' || !ERROR_TYPE_SET.has(obj.errorType)) {
+          obj.errorType = 'word_choice';
+        }
+      }
+      return true;
+    },
+  } satisfies PromptSpec<MockErrorCorrectionGenerateResult>,
+
+  mockEvaluate: {
+    task: 'mock_evaluate',
+    systemInstruction: `You are a strict, fair American English examiner grading a complete timed Zero Translation exam for Muhammad Abdullah (Urdu L1, target American English, ibex US Customer Experience Specialist candidate).
+
+You will receive all completed exam sections in one JSON payload:
+- Section 1: 15-item Error Correction (each item has sentence, isCorrect, reference corrected sentence, and his answer: markedCorrect or rewrite).
+- Section 2: 6-turn US CX Live Chat (scenario, hiddenFacts, idealResolution, turns, measured timeouts and avgReplySeconds).
+- Section 3: Timed Professional Email (scenario + his email).
+- Section 4: Timed PEEL Essay (topic, title, his essay, target 200-300 words).
+- If isFullRetest === true, ALSO:
+  - Section 5: 10-item Productive Vocabulary Test (target phrase, meaning, book example, his sentence — reject copied examples or wrong collocations).
+  - Section 6: 5-min Flow Mode rapid-write (no backspace; measured WPM and freezes).
+
+Scoring rules:
+- Score each present section from 0 to 100 in "sectionScores" (set vocab and flow to null when isFullRetest is false).
+- Compute "overallScore" (0-100) as a fair weighted average of present sections.
+- Count exact correct items out of 15 in "errorCorrectionCorrectCount" (accept any natural American English fix for flawed items; for already-correct items require markedCorrect=true or an equally natural rewrite).
+- When isFullRetest is true, count exact passing vocab sentences out of 10 in "vocabPassedCount" (must use the target phrase naturally and not copy the example).
+- Extract up to 20 of the clearest real writing errors across cx_chat, email, essay, vocab, and flow into "errors" (with original, sentence, corrected, type from fixed taxonomy, explanation <= 15 words, section, l1Transfer).
+- Compute "combinedErrorsPer100Words" and "articleErrorsPer100Words" accurately across his produced prose (CX chat + email + essay + flow).
+- Return up to 5 "topErrorPatterns" ordered by frequency: { type, count, summary (<= 16 words) }.
+- Provide a crisp 1-2 sentence diagnostic note per section in "sectionNotes".
+- ONLY when isFullRetest is true, populate "cefrBySkill" with 6 entries covering:
+  1. "Professional Writing (Email)"
+  2. "Argument Writing (PEEL Essay)"
+  3. "Grammar Accuracy"
+  4. "Productive Vocabulary"
+  5. "CX Chat & Register"
+  6. "Rapid English Fluency (Flow)"
+  Each entry must give a realistic CEFR band (e.g. "B1+", "B2", "B2+", "C1") and concise evidence quoting or citing his actual exam performance.`,
+    temperature: 0.2,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        sectionScores: {
+          type: Type.OBJECT,
+          properties: {
+            errorCorrection: { type: Type.NUMBER },
+            cxChat: { type: Type.NUMBER },
+            email: { type: Type.NUMBER },
+            essay: { type: Type.NUMBER },
+            vocab: { type: Type.NUMBER, nullable: true },
+            flow: { type: Type.NUMBER, nullable: true },
+          },
+          required: ['errorCorrection', 'cxChat', 'email', 'essay'],
+        },
+        overallScore: { type: Type.NUMBER },
+        combinedErrorsPer100Words: { type: Type.NUMBER },
+        articleErrorsPer100Words: { type: Type.NUMBER },
+        errorCorrectionCorrectCount: { type: Type.INTEGER },
+        cxChatAvgReplySeconds: { type: Type.NUMBER },
+        cxChatTimeouts: { type: Type.INTEGER },
+        flowWpm: { type: Type.NUMBER, nullable: true },
+        flowFreezes: { type: Type.INTEGER, nullable: true },
+        vocabPassedCount: { type: Type.INTEGER, nullable: true },
+        totalWordsWritten: { type: Type.INTEGER },
+        topErrorPatterns: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              type: { type: Type.STRING, enum: WRITING_ERROR_TYPE_ENUM },
+              count: { type: Type.INTEGER },
+              summary: { type: Type.STRING },
+            },
+            required: ['type', 'count', 'summary'],
+          },
+        },
+        sectionNotes: {
+          type: Type.OBJECT,
+          properties: {
+            errorCorrection: { type: Type.STRING },
+            cxChat: { type: Type.STRING },
+            email: { type: Type.STRING },
+            essay: { type: Type.STRING },
+            vocab: { type: Type.STRING },
+            flow: { type: Type.STRING },
+          },
+          required: ['errorCorrection', 'cxChat', 'email', 'essay'],
+        },
+        errors: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              original: { type: Type.STRING },
+              sentence: { type: Type.STRING },
+              corrected: { type: Type.STRING },
+              type: { type: Type.STRING, enum: WRITING_ERROR_TYPE_ENUM },
+              explanation: { type: Type.STRING },
+              section: {
+                type: Type.STRING,
+                enum: ['error_correction', 'cx_chat', 'email', 'essay', 'vocab', 'flow'],
+              },
+              l1Transfer: { type: Type.BOOLEAN },
+            },
+            required: [
+              'original',
+              'sentence',
+              'corrected',
+              'type',
+              'explanation',
+              'section',
+              'l1Transfer',
+            ],
+          },
+        },
+        cefrBySkill: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              skill: { type: Type.STRING },
+              cefr: { type: Type.STRING },
+              evidence: { type: Type.STRING },
+            },
+            required: ['skill', 'cefr', 'evidence'],
+          },
+        },
+      },
+      required: [
+        'sectionScores',
+        'overallScore',
+        'combinedErrorsPer100Words',
+        'articleErrorsPer100Words',
+        'errorCorrectionCorrectCount',
+        'cxChatAvgReplySeconds',
+        'cxChatTimeouts',
+        'totalWordsWritten',
+        'topErrorPatterns',
+        'sectionNotes',
+        'errors',
+      ],
+    } satisfies Schema,
+    validate: (data: unknown): data is MockEvaluationResult => {
+      if (!data || typeof data !== 'object') return false;
+      const d = data as Record<string, unknown>;
+      if (
+        !d.sectionScores ||
+        typeof d.sectionScores !== 'object' ||
+        typeof d.overallScore !== 'number' ||
+        typeof d.combinedErrorsPer100Words !== 'number' ||
+        typeof d.errorCorrectionCorrectCount !== 'number' ||
+        !Array.isArray(d.topErrorPatterns) ||
+        !Array.isArray(d.errors) ||
+        !d.sectionNotes ||
+        typeof d.sectionNotes !== 'object'
+      ) {
+        return false;
+      }
+      for (const p of d.topErrorPatterns) {
+        if (!p || typeof p !== 'object') return false;
+        const po = p as Record<string, unknown>;
+        if (typeof po.type !== 'string' || !ERROR_TYPE_SET.has(po.type)) {
+          po.type = 'word_choice';
+        }
+      }
+      for (const e of d.errors) {
+        if (!e || typeof e !== 'object') return false;
+        const eo = e as Record<string, unknown>;
+        if (typeof eo.type !== 'string' || !ERROR_TYPE_SET.has(eo.type)) {
+          eo.type = 'word_choice';
+        }
+      }
+      return true;
+    },
+  } satisfies PromptSpec<MockEvaluationResult>,
 };
 
 export const TEST_GEMINI_SAMPLE_INPUT =

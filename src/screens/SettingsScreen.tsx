@@ -24,6 +24,7 @@ import {
   hasPreviewFallbackKey,
   type AppSettings,
 } from '../data/settings';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import type { UserStateDoc } from '../data/types';
 import { addDaysToDayKey, getKarachiDayKey } from '../engine/day';
 
@@ -519,7 +520,17 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <p className="mt-3 text-xs text-red-400">{fbStatus.error}</p>
             )}
 
-            <div className="mt-6 border-t border-slate-800 pt-5">
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-5">
+              <div>
+                <p className="text-xs font-medium text-slate-200">Install on Phone / Laptop</p>
+                <p className="text-[11px] text-slate-400">
+                  Add to your home screen to launch full-screen.
+                </p>
+              </div>
+              <PWAInstallButton />
+            </div>
+
+            <div className="mt-5 border-t border-slate-800 pt-5">
               <button
                 type="button"
                 onClick={onSignOut}
