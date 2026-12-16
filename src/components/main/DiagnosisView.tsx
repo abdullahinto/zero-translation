@@ -27,6 +27,14 @@ export const DiagnosisView: React.FC<DiagnosisViewProps> = ({
     [text, diagnosis.errors, diagnosis.sentences]
   );
 
+  const unmatchedErrors = useMemo(
+    () =>
+      diagnosis.errors
+        .map((error, index) => ({ error, index }))
+        .filter(({ index }) => !matchedErrorIndices.has(index)),
+    [diagnosis.errors, matchedErrorIndices]
+  );
+
   const firstMatchedIdx = useMemo(() => {
     const first = Array.from(matchedErrorIndices)[0];
     return first !== undefined ? first : diagnosis.errors.length > 0 ? 0 : null;
@@ -129,6 +137,45 @@ export const DiagnosisView: React.FC<DiagnosisViewProps> = ({
               );
             })}
           </div>
+
+          {/* C3 Fallback List for Unmatched Errors (keeps corrections hidden until rewrite) */}
+          {unmatchedErrors.length > 0 && (
+            <div className="mt-5 rounded-md border border-slate-800 bg-[#0A0F19] p-4 space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-mono text-[11px] uppercase tracking-wider text-slate-400">
+                  Additional Flagged Errors ({unmatchedErrors.length} not matched inline)
+                </p>
+                <span className="text-[11px] text-slate-500">
+                  Tap any item to inspect
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {unmatchedErrors.map(({ error, index }) => {
+                  const style = getErrorTypeStyle(error.type);
+                  const isSelected = selectedErrorIdx === index;
+                  return (
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => setSelectedErrorIdx(index)}
+                      className={`inline-flex max-w-full items-center gap-2 rounded border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        isSelected
+                          ? `${style.borderClass} ${style.bgActiveClass} text-white`
+                          : 'border-slate-800 bg-[#111824] text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <span className={`font-semibold shrink-0 ${style.textClass}`}>
+                        {style.label}
+                      </span>
+                      <span className="truncate font-mono text-[11px] text-slate-300">
+                        &ldquo;{error.original || 'Span'}&rdquo;
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Color Key for Error Types present */}
           {uniqueErrorTypesPresent.length > 0 && (

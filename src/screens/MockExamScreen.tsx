@@ -13,11 +13,12 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
-import { StrictEditor } from '../components/StrictEditor';
+import { StrictEditor, StrictInput } from '../components/StrictEditor';
 import {
   addErrorLogsBatch,
   attachBlockSession,
   getAllVocabProgress,
+  getDeterministicSubmissionId,
   getErrorLogs,
   getMockDocs,
   getSpeakingLogs,
@@ -76,7 +77,9 @@ interface MockExamScreenProps {
   completingBlock: boolean;
 }
 
-const FLOW_FREEZE_MS = 3000;
+function getMockDraftKey(subId: string): string {
+  return `zt_mock_draft_${subId}`;
+}
 
 function countWords(text: string): number {
   const trimmed = text.trim();
@@ -118,7 +121,9 @@ export function MockExamScreen({
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const autoAdvanceLockRef = useRef<string | null>(null);
-  const lastFlowKeystrokeRef = useRef<number>(0);
+  const draftSaveTimeoutRef = useRef<number | null>(null);
+  const autoResumeEvalRef = useRef(false);
+  const flowFlashTimeoutRef = useRef<number | null>(null);
 
   const persistMockState = useCallback(
     async (subId: string, nextState: MockSessionState) => {
@@ -132,18 +137,25 @@ export function MockExamScreen({
     [scope]
   );
 
-  // Hydrate existing active mock session (refresh NEVER pauses or resets running timers!)
+  // Hydrate existing active mock session (refresh NEVER pauses timers or loses typed drafts!)
   useEffect(() => {
     let active = true;
     const hydrate = async () => {
       setLoadingInit(true);
       setError(null);
       try {
-        const existingRef = dayDoc.blocks.mock?.resultRef ?? null;
-        const [allMocks, vocabProg, speakingLogs] = await Promise.all([
+        const deterministicRef = getDeterministicSubmissionId(
+          dayDoc.attempt,
+          dayDoc.programDay,
+          todayKey,
+          isFullRetest ? 'full_retest' : 'weekly_mock'
+        );
+        const lookupRef = dayDoc.blocks.mock?.resultRef ?? deterministicRef;
+        const [allMocks, vocabProg, speakingLogs, sub] = await Promise.all([
           getMockDocs(scope),
           getAllVocabProgress(scope),
           getSpeakingLogs(scope),
+          getSubmission(scope, lookupRef),
         ]);
         if (!active) return;
 
@@ -154,16 +166,61 @@ export function MockExamScreen({
             ?.fillersPerMinute ?? null;
         setRecentFillers(latestFiller);
 
-        if (existingRef) {
-          const sub = await getSubmission(scope, existingRef);
-          if (!active) return;
-          if (sub?.mockState) {
-            setSubmissionId(existingRef);
-            setMockState(sub.mockState);
-            setPreviousMock(findPreviousMock(allMocks, sub.mockState.savedMockId));
-          } else {
-            setPreviousMock(findPreviousMock(allMocks, null));
+        if (sub?.mockState) {
+          let restored: MockSessionState = sub.mockState;
+          try {
+            const rawDraft = localStorage.getItem(getMockDraftKey(lookupRef));
+            if (rawDraft) {
+              const parsed = JSON.parse(rawDraft) as Partial<MockSessionState>;
+              if (parsed.phase === restored.phase) {
+                restored = {
+                  ...restored,
+                  ecAnswers:
+                    parsed.ecAnswers &&
+                    Object.keys(parsed.ecAnswers).length >=
+                      Object.keys(restored.ecAnswers).length
+                      ? parsed.ecAnswers
+                      : restored.ecAnswers,
+                  emailText:
+                    typeof parsed.emailText === 'string' &&
+                    parsed.emailText.length > restored.emailText.length
+                      ? parsed.emailText
+                      : restored.emailText,
+                  essayTitle:
+                    typeof parsed.essayTitle === 'string' &&
+                    parsed.essayTitle.length > restored.essayTitle.length
+                      ? parsed.essayTitle
+                      : restored.essayTitle,
+                  essayText:
+                    typeof parsed.essayText === 'string' &&
+                    parsed.essayText.length > restored.essayText.length
+                      ? parsed.essayText
+                      : restored.essayText,
+                  vocabSentences:
+                    parsed.vocabSentences &&
+                    Object.keys(parsed.vocabSentences).length >=
+                      Object.keys(restored.vocabSentences).length
+                      ? parsed.vocabSentences
+                      : restored.vocabSentences,
+                  flowText:
+                    typeof parsed.flowText === 'string' &&
+                    parsed.flowText.length > restored.flowText.length
+                      ? parsed.flowText
+                      : restored.flowText,
+                  flowFreezes:
+                    typeof parsed.flowFreezes === 'number' &&
+                    parsed.flowFreezes > restored.flowFreezes
+                      ? parsed.flowFreezes
+                      : restored.flowFreezes,
+                };
+              }
+            }
+          } catch {
+            // ignore local draft parse error
           }
+          setSubmissionId(lookupRef);
+          setMockState(restored);
+          setPreviousMock(findPreviousMock(allMocks, restored.savedMockId));
         } else {
           setPreviousMock(findPreviousMock(allMocks, null));
         }
@@ -180,7 +237,7 @@ export function MockExamScreen({
     return () => {
       active = false;
     };
-  }, [scope, dayDoc.blocks.mock?.resultRef]);
+  }, [scope, dayDoc.attempt, dayDoc.programDay, dayDoc.blocks.mock?.resultRef, todayKey, isFullRetest]);
 
   // Keep CX chat scrolled to latest bubble
   useEffect(() => {
@@ -233,23 +290,94 @@ export function MockExamScreen({
     active: mockState.phase === 'flow',
   });
 
-  // Flow Mode 3-second freeze detection (Day 30 Full Retest Section 6)
-  useEffect(() => {
-    if (mockState.phase !== 'flow' || flowTimer.isExpired) return;
-    if (lastFlowKeystrokeRef.current === 0) {
-      lastFlowKeystrokeRef.current = Date.now();
+  // Flow Mode 3-second freeze callback wired directly to StrictEditor (identical to FlowModeScreen)
+  const handleFlowIdleFreeze = useCallback(() => {
+    if (flowTimer.isExpired) return;
+    setFlowRedFlash(true);
+    if (flowFlashTimeoutRef.current !== null) {
+      window.clearTimeout(flowFlashTimeoutRef.current);
     }
-    const interval = window.setInterval(() => {
-      const idleMs = Date.now() - lastFlowKeystrokeRef.current;
-      if (idleMs >= FLOW_FREEZE_MS) {
-        lastFlowKeystrokeRef.current = Date.now();
-        setFlowRedFlash(true);
-        window.setTimeout(() => setFlowRedFlash(false), 450);
-        setMockState((prev) => ({ ...prev, flowFreezes: prev.flowFreezes + 1 }));
+    flowFlashTimeoutRef.current = window.setTimeout(() => {
+      setFlowRedFlash(false);
+      flowFlashTimeoutRef.current = null;
+    }, 850);
+    setMockState((prev) => ({ ...prev, flowFreezes: prev.flowFreezes + 1 }));
+  }, [flowTimer.isExpired]);
+
+  useEffect(() => {
+    return () => {
+      if (flowFlashTimeoutRef.current !== null) {
+        window.clearTimeout(flowFlashTimeoutRef.current);
       }
-    }, 300);
-    return () => window.clearInterval(interval);
-  }, [mockState.phase, flowTimer.isExpired]);
+    };
+  }, []);
+
+  // Continuous draft autosave to localStorage + debounced Firestore sync during active writing sections
+  useEffect(() => {
+    if (!submissionId) return;
+    if (mockState.phase === 'report') {
+      try {
+        localStorage.removeItem(getMockDraftKey(submissionId));
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const activeDraftPhases = new Set([
+      'error_correction',
+      'email',
+      'essay',
+      'vocab',
+      'flow',
+    ]);
+    if (!activeDraftPhases.has(mockState.phase)) return;
+
+    try {
+      localStorage.setItem(
+        getMockDraftKey(submissionId),
+        JSON.stringify({
+          phase: mockState.phase,
+          ecAnswers: mockState.ecAnswers,
+          emailText: mockState.emailText,
+          essayTitle: mockState.essayTitle,
+          essayText: mockState.essayText,
+          vocabSentences: mockState.vocabSentences,
+          flowText: mockState.flowText,
+          flowFreezes: mockState.flowFreezes,
+        })
+      );
+    } catch {
+      // ignore quota error
+    }
+
+    if (draftSaveTimeoutRef.current !== null) {
+      window.clearTimeout(draftSaveTimeoutRef.current);
+    }
+    draftSaveTimeoutRef.current = window.setTimeout(() => {
+      void persistMockState(submissionId, mockState).catch(() => {
+        // localStorage retains draft until next sync
+      });
+    }, 2500);
+
+    return () => {
+      if (draftSaveTimeoutRef.current !== null) {
+        window.clearTimeout(draftSaveTimeoutRef.current);
+      }
+    };
+  }, [
+    submissionId,
+    mockState.phase,
+    mockState.ecAnswers,
+    mockState.emailText,
+    mockState.essayTitle,
+    mockState.essayText,
+    mockState.vocabSentences,
+    mockState.flowText,
+    mockState.flowFreezes,
+    mockState,
+    persistMockState,
+  ]);
 
   // ============================================================================
   // Section Transitions (strict sequential order, persisted before AI calls)
@@ -470,7 +598,6 @@ export function MockExamScreen({
         await markFlowTopicUsed(scope, topic.id);
 
         const now = Date.now();
-        lastFlowKeystrokeRef.current = now;
         const nextState: MockSessionState = {
           ...savedVocab,
           phase: 'flow',
@@ -520,46 +647,48 @@ export function MockExamScreen({
           recentFillersPerMinute: recentFillers,
         });
 
-        // Log discovered writing errors into master error log for spaced repetition
-        if (!evaluatingState.savedToLogs && evaluation.errors.length > 0) {
-          const nextDueAt = getDayKeyDueMs(todayKey, 1);
-          await addErrorLogsBatch(
-            scope,
-            evaluation.errors.map((e) => ({
-              type: e.type,
-              original: e.original,
-              sentence: e.sentence,
-              corrected: e.corrected,
-              explanation: e.explanation,
-              source: 'writing',
-              context: evaluatingState.isFullRetest
-                ? `Day 30 Full Retest (${e.section})`
-                : `Weekly Mock Day ${dayDoc.programDay} (${e.section})`,
-              flow: e.section === 'flow',
-              submissionId: subId,
-              programDay: dayDoc.programDay,
-              attempt: dayDoc.attempt,
-              dayKey: todayKey,
-              createdAt: now,
-              status: 'open',
-              correctDays: [],
-              lastDrilledAt: null,
-              nextDueAt,
-            }))
-          );
-        }
+        // Log discovered writing errors & daily metrics idempotently (never double-count on retry)
+        if (!evaluatingState.savedToLogs) {
+          if (evaluation.errors.length > 0) {
+            const nextDueAt = getDayKeyDueMs(todayKey, 1);
+            await addErrorLogsBatch(
+              scope,
+              evaluation.errors.map((e) => ({
+                type: e.type,
+                original: e.original,
+                sentence: e.sentence,
+                corrected: e.corrected,
+                explanation: e.explanation,
+                source: 'writing',
+                context: evaluatingState.isFullRetest
+                  ? `Day 30 Full Retest (${e.section})`
+                  : `Weekly Mock Day ${dayDoc.programDay} (${e.section})`,
+                flow: e.section === 'flow',
+                submissionId: subId,
+                programDay: dayDoc.programDay,
+                attempt: dayDoc.attempt,
+                dayKey: todayKey,
+                createdAt: now,
+                status: 'open',
+                correctDays: [],
+                lastDrilledAt: null,
+                nextDueAt,
+              }))
+            );
+          }
 
-        await upsertDailyMetric(scope, todayKey, {
-          addWords: evaluation.totalWordsWritten,
-          addErrors: evaluation.errors.length,
-          mainTaskScore: evaluation.overallScore,
-          errorsPer100Words: evaluation.combinedErrorsPer100Words,
-          mainTaskKind: evaluatingState.isFullRetest ? 'full_retest' : 'weekly_mock',
-          mainTaskSubmissionId: subId,
-          ...(evaluatingState.isFullRetest && evaluation.flowWpm
-            ? { flowWpm: evaluation.flowWpm, flowFreezes: evaluation.flowFreezes ?? 0 }
-            : {}),
-        });
+          await upsertDailyMetric(scope, todayKey, {
+            addWords: evaluation.totalWordsWritten,
+            addErrors: evaluation.errors.length,
+            mainTaskScore: evaluation.overallScore,
+            errorsPer100Words: evaluation.combinedErrorsPer100Words,
+            mainTaskKind: evaluatingState.isFullRetest ? 'full_retest' : 'weekly_mock',
+            mainTaskSubmissionId: subId,
+            ...(evaluatingState.isFullRetest && evaluation.flowWpm
+              ? { flowWpm: evaluation.flowWpm, flowFreezes: evaluation.flowFreezes ?? 0 }
+              : {}),
+          });
+        }
 
         const finalState: MockSessionState = {
           ...evaluatingState,
@@ -765,8 +894,22 @@ export function MockExamScreen({
     vocabTimer.isExpired,
   ]);
 
+  // Auto-resume grading if the tab was reloaded while phase === 'evaluating'
+  useEffect(() => {
+    if (
+      submissionId &&
+      mockState.phase === 'evaluating' &&
+      !mockState.evaluation &&
+      !error &&
+      !autoResumeEvalRef.current
+    ) {
+      autoResumeEvalRef.current = true;
+      void runFinalEvaluation(mockState, submissionId);
+    }
+  }, [submissionId, mockState, error, runFinalEvaluation]);
+
   const handleLookupCrm = async () => {
-    if (!submissionId || mockState.cxLookupRevealed) return;
+    if (!submissionId || mockState.cxLookupRevealed || cxSending || cxTimer.isExpired) return;
     const nextState: MockSessionState = {
       ...mockState,
       cxLookupRevealed: true,
@@ -789,6 +932,23 @@ export function MockExamScreen({
     });
   };
 
+  // Manual completion guards (blocks blank speed-running; timer expiry still auto-advances)
+  const ecAnsweredCount = mockState.ecItems.filter((item) => {
+    const ans = mockState.ecAnswers[item.id];
+    return Boolean(ans && (ans.markedCorrect || ans.rewrite.trim().length > 0));
+  }).length;
+  const allEcAnswered =
+    mockState.ecItems.length > 0 && ecAnsweredCount === mockState.ecItems.length;
+  const emailWordCount = countWords(mockState.emailText);
+  const emailReady = emailWordCount >= 20;
+  const essayWordCount = countWords(mockState.essayText);
+  const essayReady = mockState.essayTitle.trim().length > 0 && essayWordCount >= 150;
+  const vocabAnsweredCount = mockState.vocabItems.filter(
+    (item) => (mockState.vocabSentences[item.vocabId] ?? '').trim().length > 0
+  ).length;
+  const allVocabAnswered =
+    mockState.vocabItems.length > 0 && vocabAnsweredCount === mockState.vocabItems.length;
+
   if (loadingInit) {
     return (
       <div className="rounded-lg border border-slate-800 bg-[#111824] p-8 text-center">
@@ -800,11 +960,14 @@ export function MockExamScreen({
   const currentSectionIndex = sections.findIndex((s) => s.id === mockState.phase);
 
   return (
-    <div
-      className={`space-y-6 transition-shadow duration-300 ${
-        flowRedFlash ? 'ring-4 ring-red-500/80 rounded-lg' : ''
-      }`}
-    >
+    <div className="space-y-6">
+      {/* Full-viewport Red Screen-Edge Flash on 3s Idle Freeze in Section 6 Flow Mode */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none fixed inset-0 z-50 border-[6px] border-red-500/85 shadow-[inset_0_0_64px_rgba(239,68,68,0.5)] transition-opacity duration-300 ${
+          mockState.phase === 'flow' && flowRedFlash ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
       {/* Top Exam Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div className="flex items-center gap-3">
@@ -987,13 +1150,14 @@ export function MockExamScreen({
                     </p>
                     <button
                       type="button"
+                      disabled={ecTimer.isExpired || Boolean(busyMessage)}
                       onClick={() =>
                         updateEcAnswer(item.id, {
                           markedCorrect: !ans.markedCorrect,
                           rewrite: !ans.markedCorrect ? '' : ans.rewrite,
                         })
                       }
-                      className={`min-h-[38px] shrink-0 rounded-md border px-3 text-xs font-medium transition-colors ${
+                      className={`min-h-[38px] shrink-0 rounded-md border px-3 text-xs font-medium transition-colors disabled:opacity-50 ${
                         ans.markedCorrect
                           ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
                           : 'border-slate-700 bg-[#0A0F19] text-slate-300 hover:border-slate-500'
@@ -1007,6 +1171,7 @@ export function MockExamScreen({
                     <StrictEditor
                       value={ans.rewrite}
                       onChange={(val) => updateEcAnswer(item.id, { rewrite: val })}
+                      readOnly={ecTimer.isExpired || Boolean(busyMessage)}
                       placeholder="Type the corrected sentence here..."
                       minRows={2}
                       showWordCount={false}
@@ -1017,10 +1182,19 @@ export function MockExamScreen({
             })}
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="font-mono text-xs text-slate-400">
+              {ecTimer.isExpired
+                ? 'Time is up — answers locked. Advance to Section 2.'
+                : `${ecAnsweredCount} / ${mockState.ecItems.length} sentences answered`}
+            </span>
             <button
               type="button"
-              disabled={Boolean(busyMessage) || !submissionId}
+              disabled={
+                Boolean(busyMessage) ||
+                !submissionId ||
+                (!allEcAnswered && !ecTimer.isExpired)
+              }
               onClick={() => submissionId && void advanceToCxChat(mockState, submissionId)}
               className="min-h-[46px] inline-flex items-center gap-2 rounded-md bg-amber-500 px-6 text-sm font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
             >
@@ -1052,9 +1226,9 @@ export function MockExamScreen({
               <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  disabled={mockState.cxLookupRevealed}
+                  disabled={mockState.cxLookupRevealed || cxSending || cxTimer.isExpired}
                   onClick={() => void handleLookupCrm()}
-                  className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-md border px-3 text-xs font-medium ${
+                  className={`min-h-[40px] inline-flex items-center gap-1.5 rounded-md border px-3 text-xs font-medium disabled:opacity-50 ${
                     mockState.cxLookupRevealed
                       ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                       : 'border-amber-500/50 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
@@ -1151,6 +1325,7 @@ export function MockExamScreen({
             <StrictEditor
               value={cxDraft}
               onChange={setCxDraft}
+              readOnly={cxSending || cxTimer.isExpired}
               disabled={cxSending || cxTimer.isExpired}
               placeholder="Write your live chat reply directly in natural American English..."
               minRows={3}
@@ -1217,14 +1392,26 @@ export function MockExamScreen({
           <StrictEditor
             value={mockState.emailText}
             onChange={(val) => setMockState((prev) => ({ ...prev, emailText: val }))}
+            readOnly={emailTimer.isExpired || Boolean(busyMessage)}
             placeholder="Subject: ...&#10;&#10;Hi ...,&#10;&#10;Write your email here..."
             minRows={10}
           />
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="font-mono text-xs text-slate-400">
+              {emailTimer.isExpired
+                ? 'Time is up — email locked. Advance to Section 4.'
+                : emailReady
+                  ? `${emailWordCount} words written`
+                  : `Write at least 20 words to finish early (${emailWordCount}/20)`}
+            </span>
             <button
               type="button"
-              disabled={Boolean(busyMessage) || !submissionId}
+              disabled={
+                Boolean(busyMessage) ||
+                !submissionId ||
+                (!emailReady && !emailTimer.isExpired)
+              }
               onClick={() => submissionId && void advanceToEssay(mockState, submissionId)}
               className="min-h-[46px] inline-flex items-center gap-2 rounded-md bg-amber-500 px-6 text-sm font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
             >
@@ -1258,34 +1445,49 @@ export function MockExamScreen({
           </div>
 
           <div className="space-y-3">
-            <label className="block space-y-1.5">
-              <span className="text-xs font-medium text-slate-300">Essay Title (required)</span>
-              <input
-                type="text"
+            <div className="space-y-1.5">
+              <label
+                htmlFor="mock-essay-title"
+                className="block text-xs font-medium text-slate-300"
+              >
+                Essay Title (required)
+              </label>
+              <StrictInput
+                id="mock-essay-title"
                 value={mockState.essayTitle}
-                onChange={(e) =>
-                  setMockState((prev) => ({ ...prev, essayTitle: e.target.value }))
-                }
-                onPaste={(e) => e.preventDefault()}
-                spellCheck={false}
-                autoComplete="off"
+                onChange={(val) => setMockState((prev) => ({ ...prev, essayTitle: val }))}
+                readOnly={essayTimer.isExpired || Boolean(busyMessage)}
                 placeholder="Write a clear argument title..."
-                className="w-full min-h-[44px] rounded-md border border-slate-800 bg-[#0A0F19] px-3.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
+                ariaLabel="Mock essay title"
               />
-            </label>
+            </div>
 
             <StrictEditor
               value={mockState.essayText}
               onChange={(val) => setMockState((prev) => ({ ...prev, essayText: val }))}
+              readOnly={essayTimer.isExpired || Boolean(busyMessage)}
               placeholder="Write your 200–300 word PEEL essay directly in English..."
               minRows={13}
             />
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="font-mono text-xs text-slate-400">
+              {essayTimer.isExpired
+                ? 'Time is up — essay locked.'
+                : !mockState.essayTitle.trim()
+                  ? 'Add an essay title + at least 150 words (target 200–300) to finish early.'
+                  : essayWordCount < 150
+                    ? `Write at least 150 words to finish early (${essayWordCount}/150)`
+                    : `${essayWordCount} words · Title set`}
+            </span>
             <button
               type="button"
-              disabled={Boolean(busyMessage) || !submissionId}
+              disabled={
+                Boolean(busyMessage) ||
+                !submissionId ||
+                (!essayReady && !essayTimer.isExpired)
+              }
               onClick={() => {
                 if (!submissionId) return;
                 if (isFullRetest) {
@@ -1344,6 +1546,7 @@ export function MockExamScreen({
                       vocabSentences: { ...prev.vocabSentences, [item.vocabId]: val },
                     }))
                   }
+                  readOnly={vocabTimer.isExpired || Boolean(busyMessage)}
                   placeholder={`Use "${item.phrase}" in an original sentence...`}
                   minRows={2}
                   showWordCount={false}
@@ -1352,10 +1555,19 @@ export function MockExamScreen({
             ))}
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="font-mono text-xs text-slate-400">
+              {vocabTimer.isExpired
+                ? 'Time is up — vocab answers locked. Advance to Section 6.'
+                : `${vocabAnsweredCount} / ${mockState.vocabItems.length} sentences written`}
+            </span>
             <button
               type="button"
-              disabled={Boolean(busyMessage) || !submissionId}
+              disabled={
+                Boolean(busyMessage) ||
+                !submissionId ||
+                (!allVocabAnswered && !vocabTimer.isExpired)
+              }
               onClick={() =>
                 submissionId && void advanceToFlowSection(mockState, submissionId)
               }
@@ -1412,26 +1624,30 @@ export function MockExamScreen({
 
           <StrictEditor
             value={mockState.flowText}
-            onChange={(val) => {
-              lastFlowKeystrokeRef.current = Date.now();
-              setMockState((prev) => ({ ...prev, flowText: val }));
-            }}
+            onChange={(val) => setMockState((prev) => ({ ...prev, flowText: val }))}
+            readOnly={flowTimer.isExpired || Boolean(busyMessage)}
             disableBackspace
+            idleWarningSec={3}
+            onIdleFreeze={handleFlowIdleFreeze}
             placeholder="Keep moving forward in English without stopping or editing..."
             minRows={12}
           />
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="font-mono text-xs text-slate-400">
+              {flowTimer.isExpired
+                ? '5:00 complete — Flow Mode locked.'
+                : 'Flow Mode runs the full 5:00 and auto-submits at 00:00.'}
+            </span>
             <button
               type="button"
-              disabled={!submissionId}
+              disabled={!submissionId || !flowTimer.isExpired || Boolean(busyMessage)}
               onClick={() => {
-                if (!submissionId) return;
-                const elapsedMin = Math.max(
-                  0.5,
-                  (MOCK_FLOW_LIMIT_SEC - flowTimer.remainingSec) / 60
-                );
-                const wpm = Math.round((countWords(mockState.flowText) / elapsedMin) * 10) / 10;
+                if (!submissionId || !flowTimer.isExpired) return;
+                const wpm =
+                  Math.round(
+                    (countWords(mockState.flowText) / (MOCK_FLOW_LIMIT_SEC / 60)) * 10
+                  ) / 10;
                 void runFinalEvaluation(
                   { ...mockState, flowWpm: wpm, flowCompletedAt: Date.now() },
                   submissionId
@@ -1439,7 +1655,9 @@ export function MockExamScreen({
               }}
               className="min-h-[46px] inline-flex items-center gap-2 rounded-md bg-amber-500 px-6 text-sm font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
             >
-              Finish Retest &amp; Grade Everything
+              {flowTimer.isExpired
+                ? 'Submit & Grade Everything'
+                : 'Locked until 00:00'}
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>

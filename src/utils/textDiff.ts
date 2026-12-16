@@ -374,15 +374,185 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export interface VocabGuardError {
+  type: string;
+  sentenceIndex?: number;
+  sentence?: string;
+  original?: string;
+}
+
+const VOCAB_DISQUALIFYING_ERROR_TYPES = new Set(['word_choice', 'collocations']);
+
+const IRREGULAR_INFLECTIONS: Record<string, string[]> = {
+  be: ['be', 'am', 'is', 'are', 'was', 'were', 'been', 'being'],
+  have: ['have', 'has', 'had', 'having'],
+  do: ['do', 'does', 'did', 'done', 'doing'],
+  go: ['go', 'goes', 'went', 'gone', 'going'],
+  get: ['get', 'gets', 'got', 'gotten', 'getting'],
+  take: ['take', 'takes', 'took', 'taken', 'taking'],
+  make: ['make', 'makes', 'made', 'making'],
+  come: ['come', 'comes', 'came', 'coming'],
+  run: ['run', 'runs', 'ran', 'running'],
+  put: ['put', 'puts', 'putting'],
+  set: ['set', 'sets', 'setting'],
+  bring: ['bring', 'brings', 'brought', 'bringing'],
+  keep: ['keep', 'keeps', 'kept', 'keeping'],
+  give: ['give', 'gives', 'gave', 'given', 'giving'],
+  find: ['find', 'finds', 'found', 'finding'],
+  hold: ['hold', 'holds', 'held', 'holding'],
+  fall: ['fall', 'falls', 'fell', 'fallen', 'falling'],
+  break: ['break', 'breaks', 'broke', 'broken', 'breaking'],
+  speak: ['speak', 'speaks', 'spoke', 'spoken', 'speaking'],
+  tell: ['tell', 'tells', 'told', 'telling'],
+  hear: ['hear', 'hears', 'heard', 'hearing'],
+  see: ['see', 'sees', 'saw', 'seen', 'seeing'],
+  pay: ['pay', 'pays', 'paid', 'paying'],
+  build: ['build', 'builds', 'built', 'building'],
+  lead: ['lead', 'leads', 'led', 'leading'],
+  let: ['let', 'lets', 'letting'],
+  cut: ['cut', 'cuts', 'cutting'],
+  catch: ['catch', 'catches', 'caught', 'catching'],
+  stand: ['stand', 'stands', 'stood', 'standing'],
+  lose: ['lose', 'loses', 'lost', 'losing'],
+  meet: ['meet', 'meets', 'met', 'meeting'],
+  draw: ['draw', 'draws', 'drew', 'drawn', 'drawing'],
+  bite: ['bite', 'bites', 'bit', 'bitten', 'biting'],
+  leave: ['leave', 'leaves', 'left', 'leaving'],
+  think: ['think', 'thinks', 'thought', 'thinking'],
+  write: ['write', 'writes', 'wrote', 'written', 'writing'],
+  understand: ['understand', 'understands', 'understood', 'understanding'],
+  know: ['know', 'knows', 'knew', 'known', 'knowing'],
+  send: ['send', 'sends', 'sent', 'sending'],
+  spend: ['spend', 'spends', 'spent', 'spending'],
+  feel: ['feel', 'feels', 'felt', 'feeling'],
+  grow: ['grow', 'grows', 'grew', 'grown', 'growing'],
+  stick: ['stick', 'sticks', 'stuck', 'sticking'],
+  lay: ['lay', 'lays', 'laid', 'laying'],
+  say: ['say', 'says', 'said', 'saying'],
+};
+
+const NON_INFLECTED_WORDS = new Set([
+  'a', 'an', 'the', 'in', 'on', 'at', 'to', 'of', 'for', 'by', 'up', 'out',
+  'off', 'with', 'from', 'over', 'into', 'onto', 'about', 'around', 'through',
+  'down', 'away', 'back', 'ahead', 'under', 'after', 'before', 'between',
+  'that', 'this', 'these', 'those', 'it', 'its', 'my', 'your', 'our', 'their',
+  'his', 'her', 'me', 'you', 'we', 'they', 'i', 'and', 'or', 'but', 'not',
+  'no', 'so', 'as', 'if', 'just', 'very', 'more', 'most', 'still', 'right',
+]);
+
+function buildWordInflectionPattern(rawWord: string): string {
+  const lower = rawWord.toLowerCase();
+  if (!/^[a-z]+$/.test(lower) || lower.length < 2 || NON_INFLECTED_WORDS.has(lower)) {
+    return escapeRegExp(rawWord);
+  }
+
+  const irregular = IRREGULAR_INFLECTIONS[lower];
+  if (irregular) {
+    return `(?:${irregular.map(escapeRegExp).join('|')})`;
+  }
+
+  // Already -ing (e.g. "getting", "ongoing") or adverbs (-ly): keep base + optional plural
+  if (lower.endsWith('ly') || lower.endsWith('ing')) {
+    return escapeRegExp(rawWord);
+  }
+
+  // Consonant + y -> y | ies | ied | ying (e.g., clarify -> clarified, verify -> verified)
+  if (lower.length >= 4 && /[^aeiou]y$/.test(lower)) {
+    const stem = escapeRegExp(lower.slice(0, -1));
+    return `${stem}(?:y|ies|ied|ying)`;
+  }
+
+  // Silent -e (e.g., streamline, escalate, resolve, apologize, prioritize, decline, juggle)
+  if (lower.length >= 4 && /[^aeiou]e$/.test(lower) && !lower.endsWith('ee')) {
+    const stem = escapeRegExp(lower.slice(0, -1));
+    return `${stem}(?:e|es|ed|ing)`;
+  }
+
+  // Sibilants (-s, -x, -z, -ch, -sh) e.g., assess -> assessed / assessing / assesses
+  if (/(?:s|x|z|ch|sh)$/.test(lower)) {
+    return `${escapeRegExp(lower)}(?:es|ed|ing)?`;
+  }
+
+  // Short CVC verb (e.g., wrap -> wrapped, step -> stepped, plan -> planned, drop -> dropped)
+  if (lower.length >= 3 && /[aeiou][bcdfgklmnprtvz]$/.test(lower) && !/[aeiou]{2}[bcdfgklmnprtvz]$/.test(lower)) {
+    const last = escapeRegExp(lower[lower.length - 1]);
+    return `${escapeRegExp(lower)}(?:s|ed|ing|${last}ed|${last}ing)?`;
+  }
+
+  // Regular base (follow -> followed/following/follows, loop -> looped, worsen -> worsened)
+  return `${escapeRegExp(lower)}(?:s|es|ed|ing)?`;
+}
+
+export function buildInflectedPhraseRegex(candidate: string): RegExp {
+  const tokens = candidate.trim().split(/\s+/);
+  if (tokens.length === 1) {
+    return new RegExp(`\\b${buildWordInflectionPattern(tokens[0])}\\b`, 'i');
+  }
+
+  // For multi-word phrases, inflect the first inflectable head word (e.g. "follow up" -> "followed up",
+  // "come up with" -> "came up with", "apologize for the inconvenience" -> "apologized for the inconvenience")
+  let inflectedHead = false;
+  const parts = tokens.map((tok) => {
+    const lower = tok.toLowerCase();
+    if (!inflectedHead && /^[a-z]+$/.test(lower) && !NON_INFLECTED_WORDS.has(lower)) {
+      inflectedHead = true;
+      return buildWordInflectionPattern(tok);
+    }
+    return escapeRegExp(tok);
+  });
+
+  return new RegExp(`\\b${parts.join('\\s+')}\\b`, 'i');
+}
+
+function normalizeForMatch(s: string): string {
+  return s.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
 export function detectUsedVocabItems(
   text: string,
-  sentences: string[]
+  sentences: string[],
+  errors: VocabGuardError[] = []
 ): DetectedVocabUsage[] {
   if (!text.trim()) return [];
   const sentenceList =
     sentences.length > 0
       ? sentences
-      : text.split(/(?<=[.!?])\s+/).filter(Boolean);
+      : text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+
+  // Build disqualification sets for sentences with word_choice or collocations errors
+  const blockedIndices = new Set<number>();
+  const blockedSentences: string[] = [];
+  const blockedOriginals: string[] = [];
+
+  for (const err of errors) {
+    if (!VOCAB_DISQUALIFYING_ERROR_TYPES.has(err.type)) continue;
+    if (typeof err.sentenceIndex === 'number' && err.sentenceIndex >= 0) {
+      blockedIndices.add(err.sentenceIndex);
+    }
+    if (err.sentence && err.sentence.trim()) {
+      blockedSentences.push(normalizeForMatch(err.sentence));
+    }
+    if (err.original && err.original.trim()) {
+      blockedOriginals.push(normalizeForMatch(err.original));
+    }
+  }
+
+  const isSentenceBlocked = (sent: string, idx: number): boolean => {
+    if (blockedIndices.has(idx)) return true;
+    const normSent = normalizeForMatch(sent);
+    if (!normSent) return false;
+    for (const bs of blockedSentences) {
+      if (bs === normSent || bs.includes(normSent) || normSent.includes(bs)) {
+        return true;
+      }
+    }
+    for (const bo of blockedOriginals) {
+      if (bo.length >= 2 && normSent.includes(bo)) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const detected: DetectedVocabUsage[] = [];
   const seenIds = new Set<string>();
@@ -391,14 +561,18 @@ export function detectUsedVocabItems(
     if (seenIds.has(item.id)) continue;
     const candidates = extractCleanCandidatePhrases(item.p);
     for (const candidate of candidates) {
-      const regex = new RegExp(`\\b${escapeRegExp(candidate)}\\b`, 'i');
-      if (regex.test(text)) {
-        const matchedSentence =
-          sentenceList.find((s) => regex.test(s)) ?? text.slice(0, 180);
+      const regex = buildInflectedPhraseRegex(candidate);
+      if (!regex.test(text)) continue;
+
+      // Require at least one matching sentence with NO word_choice/collocations error
+      const cleanSentence = sentenceList.find(
+        (s, idx) => regex.test(s) && !isSentenceBlocked(s, idx)
+      );
+      if (cleanSentence) {
         detected.push({
           vocabId: item.id,
           phrase: candidate,
-          sentence: matchedSentence.trim(),
+          sentence: cleanSentence.trim(),
         });
         seenIds.add(item.id);
         break;

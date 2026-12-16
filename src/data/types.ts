@@ -359,6 +359,7 @@ export interface TaskPromptScenario {
 }
 
 export type SubmissionPhase =
+  | 'prompt'
   | 'writing'
   | 'diagnosing'
   | 'diagnosed'
@@ -384,7 +385,7 @@ export interface SubmissionDoc {
   attempt: number;
   dayKey?: string;
   phase?: SubmissionPhase;
-  prompt: TaskPromptScenario | Record<string, unknown>;
+  prompt: TaskPromptScenario | CxChatScenario | Record<string, unknown>;
   text: string;
   essayTitle?: string;
   // Tone lab sequential sub-timers (5 min each)
@@ -754,9 +755,13 @@ export interface SpeakingLogDoc {
   transcript: string;
   tutorFeedback?: string;
   wordCount?: number;
+  learnerWordCount?: number;
+  fillerCount?: number;
   fillersPerMinute?: number;
   topPatterns?: string[];
   drillSentences?: SpeakingDrillSentence[];
+  extractedErrors?: SpeakingExtractedError[];
+  detectedVocabPhrases?: string[];
   extractedErrorIds: string[];
   createdAt?: number;
 }

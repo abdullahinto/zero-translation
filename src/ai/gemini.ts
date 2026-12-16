@@ -148,10 +148,11 @@ async function executeSingleModelCall<T>(
   ai: GoogleGenAI,
   model: string,
   params: CallGeminiParams<T>,
-  dayKey: string
+  dayKey: string,
+  testMode: boolean
 ): Promise<T> {
   const attemptRequest = async (): Promise<T> => {
-    incrementAiCallsToday(dayKey);
+    incrementAiCallsToday(dayKey, testMode);
     const response = await ai.models.generateContent({
       model,
       contents: params.userContent,
@@ -191,7 +192,8 @@ export async function callGemini<T>(params: CallGeminiParams<T>): Promise<T> {
     (params.overridePrimaryModel ?? settings.primaryModel).trim() ||
     DEFAULT_PRIMARY_MODEL;
   const fallbackModel = (params.overrideFallbackModel ?? settings.fallbackModel).trim();
-  const dayKey = getEffectiveDayKey(settings.testMode, settings.fakeDayKey);
+  const testMode = settings.testMode;
+  const dayKey = getEffectiveDayKey(testMode, settings.fakeDayKey);
 
   return enqueue(async () => {
     const ai = new GoogleGenAI({ apiKey });
@@ -199,7 +201,7 @@ export async function callGemini<T>(params: CallGeminiParams<T>): Promise<T> {
     // Primary model with 429 exponential backoff (4s, 8s, 16s)
     for (let attempt = 0; attempt <= RATE_LIMIT_BACKOFF_MS.length; attempt++) {
       try {
-        return await executeSingleModelCall<T>(ai, primaryModel, params, dayKey);
+        return await executeSingleModelCall<T>(ai, primaryModel, params, dayKey, testMode);
       } catch (err) {
         if (isAuthOrKeyError(err)) {
           throw new GeminiAuthError(
@@ -224,7 +226,7 @@ export async function callGemini<T>(params: CallGeminiParams<T>): Promise<T> {
     if (fallbackModel && fallbackModel !== primaryModel) {
       try {
         await sleep(MIN_INTERVAL_MS);
-        return await executeSingleModelCall<T>(ai, fallbackModel, params, dayKey);
+        return await executeSingleModelCall<T>(ai, fallbackModel, params, dayKey, testMode);
       } catch (err) {
         if (isAuthOrKeyError(err)) {
           throw new GeminiAuthError(

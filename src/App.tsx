@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { BarChart3, BookOpen, CalendarDays, Grid3X3, Settings as SettingsIcon } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -7,7 +7,10 @@ import {
   bootstrapUserSpace,
   completeBlock,
   dismissResetNotice,
+  getDisplayProgramDay,
   startBlock,
+  subscribeToAttemptDays,
+  subscribeToUserState,
   type RepoScope,
 } from './data/repo';
 import { loadSettings, saveSettings, type AppSettings } from './data/settings';
@@ -17,7 +20,12 @@ import type {
   ProgramDayDoc,
   UserStateDoc,
 } from './data/types';
-import { getBlockSpecsForDay, getEffectiveDayKey } from './engine/day';
+import {
+  getBlockSpecsForDay,
+  getKarachiDayKey,
+  getNextUnlockedBlockId,
+  isPreSprint,
+} from './engine/day';
 import { isBlockBuilt } from './engine/enabledBlocks';
 import {
   signInWithGoogle,
@@ -25,7 +33,6 @@ import {
   subscribeToAuth,
 } from './firebase/app';
 import { ALLOWED_EMAIL, isFirebaseConfigured } from './firebase/config';
-import { BlockPlaceholderScreen } from './screens/BlockPlaceholderScreen';
 import { CloseDayScreen } from './screens/CloseDayScreen';
 import { CxChatScreen } from './screens/CxChatScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
@@ -85,15 +92,32 @@ export default function App() {
   const [acknowledgingReset, setAcknowledgingReset] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
 
-  const todayKey = useMemo(
-    () => getEffectiveDayKey(settings.testMode, settings.fakeDayKey),
-    [settings.testMode, settings.fakeDayKey]
-  );
+  // Live Asia/Karachi training dayKey (05:00 PKT boundary) kept in sync with clock & other tabs
+  const [liveRealDayKey, setLiveRealDayKey] = useState<string>(() => getKarachiDayKey());
+
+  const todayKey = useMemo(() => {
+    if (
+      settings.testMode &&
+      settings.fakeDayKey &&
+      /^\d{4}-\d{2}-\d{2}$/.test(settings.fakeDayKey.trim())
+    ) {
+      return settings.fakeDayKey.trim();
+    }
+    return liveRealDayKey;
+  }, [settings.testMode, settings.fakeDayKey, liveRealDayKey]);
 
   const scope: RepoScope | null = useMemo(() => {
     if (!user) return null;
     return { uid: user.uid, testMode: settings.testMode };
   }, [user, settings.testMode]);
+
+  const todayKeyRef = useRef(todayKey);
+  todayKeyRef.current = todayKey;
+
+  const userStateRef = useRef<UserStateDoc | null>(null);
+  userStateRef.current = userState;
+
+  const completingBlockRef = useRef(false);
 
   // Subscribe to Firebase Auth & enforce strict single-user allowlist
   useEffect(() => {
@@ -142,7 +166,7 @@ export default function App() {
     []
   );
 
-  // Initial load & re-sync whenever scope (testMode) or todayKey changes
+  // Initial load & re-sync whenever scope (testMode) or live todayKey changes
   useEffect(() => {
     if (!scope) {
       setUserState(null);
@@ -154,30 +178,146 @@ export default function App() {
     void syncTrainingState(scope, todayKey);
   }, [scope, todayKey, syncTrainingState]);
 
-  // Evaluate miss rules on every focus and visibilitychange event
+  // Clear active block if dayKey rolls over (e.g. past 05:00 PKT)
+  const prevTodayKeyRef = useRef<string>(todayKey);
+  useEffect(() => {
+    if (prevTodayKeyRef.current !== todayKey) {
+      prevTodayKeyRef.current = todayKey;
+      setActiveBlockId(null);
+    }
+  }, [todayKey]);
+
+  // Live day-boundary watcher: focus, visibilitychange, and 30s interval
   useEffect(() => {
     if (!scope) return;
 
-    const handleReevaluate = () => {
+    const checkRollover = (forceResync: boolean) => {
       if (document.visibilityState === 'hidden') return;
+      const freshRealKey = getKarachiDayKey();
       const currentSettings = loadSettings();
-      const effectiveKey = getEffectiveDayKey(
-        currentSettings.testMode,
-        currentSettings.fakeDayKey
-      );
-      void syncTrainingState(
-        { uid: scope.uid, testMode: currentSettings.testMode },
-        effectiveKey
-      );
+
+      if (!currentSettings.testMode) {
+        if (freshRealKey !== todayKeyRef.current) {
+          setLiveRealDayKey(freshRealKey);
+          setActiveBlockId(null);
+          return; // todayKey state change triggers syncTrainingState automatically
+        }
+        if (forceResync) {
+          void syncTrainingState(
+            { uid: scope.uid, testMode: false },
+            freshRealKey
+          );
+        }
+      } else if (forceResync) {
+        const fakeKey =
+          currentSettings.fakeDayKey &&
+          /^\d{4}-\d{2}-\d{2}$/.test(currentSettings.fakeDayKey.trim())
+            ? currentSettings.fakeDayKey.trim()
+            : freshRealKey;
+        void syncTrainingState({ uid: scope.uid, testMode: true }, fakeKey);
+      }
     };
 
-    window.addEventListener('focus', handleReevaluate);
-    document.addEventListener('visibilitychange', handleReevaluate);
+    const handleFocusOrVisibility = () => checkRollover(true);
+    window.addEventListener('focus', handleFocusOrVisibility);
+    document.addEventListener('visibilitychange', handleFocusOrVisibility);
+    const intervalId = window.setInterval(() => checkRollover(false), 30_000);
+
     return () => {
-      window.removeEventListener('focus', handleReevaluate);
-      document.removeEventListener('visibilitychange', handleReevaluate);
+      window.removeEventListener('focus', handleFocusOrVisibility);
+      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
+      window.clearInterval(intervalId);
     };
   }, [scope, syncTrainingState]);
+
+  // Real-time Firestore onSnapshot for meta/state (cross-tab sync & live rollover propagation)
+  useEffect(() => {
+    if (!scope) return;
+    let isFirstSnapshot = true;
+
+    const unsub = subscribeToUserState(
+      scope,
+      (remoteState) => {
+        if (!remoteState) {
+          // Another tab ran pre-sprint reset or wiped test namespace -> re-bootstrap cleanly
+          if (!isFirstSnapshot) {
+            setActiveBlockId(null);
+            void syncTrainingState(scope, todayKeyRef.current);
+          }
+          isFirstSnapshot = false;
+          return;
+        }
+        isFirstSnapshot = false;
+
+        const prev = userStateRef.current;
+        const remoteDayKey = remoteState.lastEvaluatedDayKey;
+
+        // If another tab detected a 05:00 PKT rollover first, advance liveRealDayKey immediately
+        if (!scope.testMode && remoteDayKey && remoteDayKey > todayKeyRef.current) {
+          const clockKey = getKarachiDayKey();
+          const syncedKey = clockKey > remoteDayKey ? clockKey : remoteDayKey;
+          setLiveRealDayKey(syncedKey);
+          setActiveBlockId(null);
+        } else if (
+          prev &&
+          (prev.attempt !== remoteState.attempt ||
+            prev.currentProgramDay !== remoteState.currentProgramDay ||
+            prev.lastEvaluatedDayKey !== remoteState.lastEvaluatedDayKey)
+        ) {
+          // Another tab advanced the program day, triggered a reset, or rolled over
+          setActiveBlockId(null);
+        }
+
+        setUserState(remoteState);
+      },
+      (err) => {
+        setSpaceError(err.message);
+      }
+    );
+
+    return () => unsub();
+  }, [scope, syncTrainingState]);
+
+  // Real-time Firestore onSnapshot for active attempt's days/ collection
+  const currentAttempt = userState?.attempt ?? null;
+  useEffect(() => {
+    if (!scope || currentAttempt === null) return;
+
+    const unsub = subscribeToAttemptDays(
+      scope,
+      currentAttempt,
+      (remoteDays) => {
+        setAttemptDays(remoteDays);
+      },
+      (err) => {
+        setSpaceError(err.message);
+      }
+    );
+
+    return () => unsub();
+  }, [scope, currentAttempt]);
+
+  // Keep activeDayDoc synchronized with live userState + live attemptDays + live todayKey
+  const missingDaySyncKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!userState) return;
+    const displayDay = getDisplayProgramDay(userState, todayKey);
+    const liveDay = attemptDays[displayDay];
+    const syncKey = `${scope?.testMode ? 'test' : 'real'}_${userState.attempt}_${displayDay}_${todayKey}`;
+    if (liveDay) {
+      missingDaySyncKeyRef.current = null;
+      setActiveDayDoc(liveDay);
+    } else if (
+      scope &&
+      !loadingSpace &&
+      !spaceError &&
+      missingDaySyncKeyRef.current !== syncKey
+    ) {
+      missingDaySyncKeyRef.current = syncKey;
+      // Another tab rolled over or unlocked a new program day whose doc hasn't arrived yet
+      void syncTrainingState(scope, todayKey);
+    }
+  }, [userState, attemptDays, todayKey, scope, loadingSpace, spaceError, syncTrainingState]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -222,7 +362,11 @@ export default function App() {
   };
 
   const handleStartBlock = async (blockSpec: DailyBlockDef) => {
-    if (!scope || !activeDayDoc) return;
+    if (!scope || !activeDayDoc || !userState) return;
+    if (isPreSprint(todayKey, scope.testMode)) return;
+    if (userState.dayQuotaCompletedOn === todayKey) return;
+    if (blockSpec.id !== getNextUnlockedBlockId(activeDayDoc)) return;
+
     // Built modules manage their own start timing (e.g., Main Task starts timer only on "Start writing")
     if (isBlockBuilt(blockSpec.id)) {
       setActiveBlockId(blockSpec.id);
@@ -241,7 +385,10 @@ export default function App() {
   };
 
   const handleMarkBlockDone = async (resultRef: string | null = null) => {
-    if (!scope || !userState || !activeDayDoc || !activeBlockId) return;
+    if (!scope || !userState || !activeDayDoc || !activeBlockId || completingBlockRef.current) {
+      return;
+    }
+    completingBlockRef.current = true;
     setCompletingBlock(true);
     try {
       const result = await completeBlock(
@@ -261,6 +408,7 @@ export default function App() {
       }));
       setActiveBlockId(null);
     } finally {
+      completingBlockRef.current = false;
       setCompletingBlock(false);
     }
   };
@@ -601,11 +749,15 @@ export default function App() {
                 scope={scope}
                 dayDoc={activeDayDoc}
                 todayKey={todayKey}
+                onDayDocUpdated={(nextDoc) => {
+                  setActiveDayDoc(nextDoc);
+                  setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                }}
                 onBack={() => setActiveBlockId(null)}
                 onCompleteSpeakingBlock={(refId) => handleMarkBlockDone(refId)}
                 completingBlock={completingBlock}
               />
-            ) : activeBlockSpec.id === 'close' ? (
+            ) : (
               <CloseDayScreen
                 scope={scope}
                 dayDoc={activeDayDoc}
@@ -613,14 +765,6 @@ export default function App() {
                 onBack={() => setActiveBlockId(null)}
                 onCloseDay={() => handleMarkBlockDone(null)}
                 closing={completingBlock}
-              />
-            ) : (
-              <BlockPlaceholderScreen
-                dayDoc={activeDayDoc}
-                blockSpec={activeBlockSpec}
-                onBack={() => setActiveBlockId(null)}
-                onMarkDone={() => handleMarkBlockDone(null)}
-                completing={completingBlock}
               />
             )
           ) : activeTab === 'today' ? (

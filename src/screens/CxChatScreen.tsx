@@ -17,6 +17,7 @@ import { countWords, StrictEditor } from '../components/StrictEditor';
 import {
   addErrorLogsBatch,
   attachBlockSession,
+  getDeterministicSubmissionId,
   getSubmission,
   recordVocabUse,
   saveSubmission,
@@ -115,21 +116,37 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
 
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const turnActionLockRef = useRef(false);
+  const autoRecoverTurnRef = useRef<number | null>(null);
+  const autoRecoverEvalRef = useRef(false);
 
   // Scroll chat log to latest bubble
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [chatState?.turns.length, chatState?.currentCustomerMessage, customerTyping]);
 
-  // Boot or resume CX Chat session
+  // Boot or resume CX Chat session (persists pre-start scenario to prevent prompt rerolling)
   const loadOrCreateScenario = useCallback(async () => {
     setInitializing(true);
     setAiError(null);
     try {
-      const existingRef = dayDoc.blocks.main?.resultRef;
-      if (existingRef) {
-        const existing = await getSubmission(scope, existingRef);
-        if (existing && existing.kind === 'cx_chat' && existing.cxChatState) {
+      const deterministicRef = getDeterministicSubmissionId(
+        dayDoc.attempt,
+        dayDoc.programDay,
+        todayKey,
+        'cx_chat'
+      );
+      const lookupRef = dayDoc.blocks.main?.resultRef ?? deterministicRef;
+      const existing = await getSubmission(scope, lookupRef);
+
+      if (existing && existing.kind === 'cx_chat') {
+        if (existing.phase === 'prompt') {
+          setScenario(existing.prompt as CxChatScenario);
+          setSubmission(null);
+          setChatState(null);
+          setInitializing(false);
+          return;
+        }
+        if (existing.cxChatState) {
           setSubmission(existing);
           setChatState(existing.cxChatState);
           setScenario(existing.cxChatState.scenario);
@@ -139,6 +156,27 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
       }
 
       const freshScenario = await generateCxScenario(scope);
+      const promptDraft: Omit<SubmissionDoc, 'id'> = {
+        kind: 'cx_chat',
+        programDay: dayDoc.programDay,
+        attempt: dayDoc.attempt,
+        dayKey: todayKey,
+        phase: 'prompt',
+        prompt: freshScenario,
+        text: '',
+        startedAt: 0,
+        submittedAt: null,
+        timeLimitSec: baseReplyLimitSec * CX_TOTAL_TURNS,
+        wordCount: 0,
+        wpm: 0,
+        diagnosis: null,
+        rewrite: null,
+        nativeVersion: null,
+        score: null,
+        savedToLogs: false,
+        cxChatState: null,
+      };
+      await saveSubmission(scope, promptDraft);
       setScenario(freshScenario);
       setSubmission(null);
       setChatState(null);
@@ -147,7 +185,14 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
     } finally {
       setInitializing(false);
     }
-  }, [scope, dayDoc.blocks.main?.resultRef]);
+  }, [
+    scope,
+    dayDoc.attempt,
+    dayDoc.programDay,
+    dayDoc.blocks.main?.resultRef,
+    todayKey,
+    baseReplyLimitSec,
+  ]);
 
   useEffect(() => {
     void loadOrCreateScenario();
@@ -212,9 +257,15 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
           .map((t) => t.agentReply.trim())
           .join('\n');
 
+        const cxGuardErrors = evalData.errors.map((err) => ({
+          type: err.type,
+          original: err.original,
+          sentence: state.turns[err.turnIndex]?.agentReply?.trim() || '',
+        }));
         const usedVocab = detectUsedVocabItems(
           allAgentText,
-          splitSentencesFallback(allAgentText)
+          splitSentencesFallback(allAgentText),
+          cxGuardErrors
         );
         for (const item of usedVocab) {
           await recordVocabUse(
@@ -362,6 +413,62 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
     }
   };
 
+  // True when the agent already sent Turn N, persisted midState, and we are waiting on CX_CUSTOMER for Turn N+1
+  const awaitingCustomerReply = Boolean(
+    chatState &&
+      chatState.phase === 'chatting' &&
+      chatState.turns.length === chatState.currentTurnNumber &&
+      chatState.currentTurnNumber < CX_TOTAL_TURNS &&
+      chatState.currentTurnStartedAt === null
+  );
+
+  // Reusable CX_CUSTOMER request so failed or interrupted mid-chat turns can be cleanly retried without duplicating Turn N
+  const requestNextCustomerTurn = useCallback(
+    async (
+      subId: string,
+      midState: CxChatSessionState,
+      alreadyLocked: boolean = false
+    ) => {
+      if (!alreadyLocked) {
+        if (turnActionLockRef.current) return;
+        turnActionLockRef.current = true;
+      }
+      setAiError(null);
+      setCustomerTyping(true);
+
+      try {
+        const nextTurnNumber = midState.currentTurnNumber + 1;
+        const customerResp = await generateCxCustomerReply({
+          scenario: midState.scenario,
+          rollingSummary: midState.rollingSummary,
+          recentTurns: midState.turns,
+          nextTurnNumber,
+          timeoutsSoFar: midState.timeoutsCount,
+          currentMood: midState.currentCustomerMood,
+        });
+
+        const nextState: CxChatSessionState = {
+          ...midState,
+          currentTurnNumber: nextTurnNumber,
+          currentCustomerMessage: customerResp.message,
+          currentCustomerMood: customerResp.moodNow,
+          currentTurnStartedAt: Date.now(),
+          currentTurnPenaltySec: 0,
+          rollingSummary: customerResp.updatedSummary,
+          askedForSupervisor:
+            midState.askedForSupervisor || customerResp.askedForSupervisor,
+        };
+        await persistChatState(subId, nextState);
+      } catch (err) {
+        setAiError(formatAiError(err));
+      } finally {
+        setCustomerTyping(false);
+        turnActionLockRef.current = false;
+      }
+    },
+    [persistChatState]
+  );
+
   // Send Agent Reply for current turn
   const handleSendReply = useCallback(async () => {
     if (
@@ -370,6 +477,7 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
       chatState.phase !== 'chatting' ||
       customerTyping ||
       timeoutLocked ||
+      awaitingCustomerReply ||
       turnActionLockRef.current
     ) {
       return;
@@ -380,6 +488,7 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
 
     turnActionLockRef.current = true;
     setAiError(null);
+    let handedOffLock = false;
 
     try {
       const now = Date.now();
@@ -433,52 +542,34 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
         return;
       }
 
-      // Otherwise request next customer turn via CX_CUSTOMER (rolling summary + last 2 turns)
+      // Otherwise save midState first, then request next customer turn via CX_CUSTOMER
       const midState: CxChatSessionState = {
         ...chatState,
         turns: nextTurns,
         currentTurnStartedAt: null,
       };
       await persistChatState(submission.id, midState);
-      setCustomerTyping(true);
-
-      const nextTurnNumber = chatState.currentTurnNumber + 1;
-      const customerResp = await generateCxCustomerReply({
-        scenario: chatState.scenario,
-        rollingSummary: chatState.rollingSummary,
-        recentTurns: nextTurns,
-        nextTurnNumber,
-        timeoutsSoFar: chatState.timeoutsCount,
-        currentMood: chatState.currentCustomerMood,
-      });
-
-      const nextState: CxChatSessionState = {
-        ...midState,
-        currentTurnNumber: nextTurnNumber,
-        currentCustomerMessage: customerResp.message,
-        currentCustomerMood: customerResp.moodNow,
-        currentTurnStartedAt: Date.now(),
-        currentTurnPenaltySec: 0,
-        rollingSummary: customerResp.updatedSummary,
-        askedForSupervisor:
-          chatState.askedForSupervisor || customerResp.askedForSupervisor,
-      };
-      await persistChatState(submission.id, nextState);
+      handedOffLock = true;
+      await requestNextCustomerTurn(submission.id, midState, true);
     } catch (err) {
       setAiError(formatAiError(err));
     } finally {
-      setCustomerTyping(false);
-      turnActionLockRef.current = false;
+      if (!handedOffLock) {
+        setCustomerTyping(false);
+        turnActionLockRef.current = false;
+      }
     }
   }, [
     submission?.id,
     chatState,
     customerTyping,
     timeoutLocked,
+    awaitingCustomerReply,
     replyDraft,
     baseReplyLimitSec,
     persistChatState,
     runEvaluation,
+    requestNextCustomerTurn,
   ]);
 
   // Handle Per-Turn Timer Expiry: lock box -> record timeout -> impatient follow-up (or evaluate on turn 8)
@@ -488,6 +579,7 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
       !chatState ||
       chatState.phase !== 'chatting' ||
       customerTyping ||
+      awaitingCustomerReply ||
       turnActionLockRef.current
     ) {
       return;
@@ -562,6 +654,7 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
     submission?.id,
     chatState,
     customerTyping,
+    awaitingCustomerReply,
     baseReplyLimitSec,
     persistChatState,
     runEvaluation,
@@ -577,7 +670,8 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
       chatState.phase === 'chatting' &&
       chatState.currentTurnStartedAt !== null &&
       !customerTyping &&
-      !timeoutLocked
+      !timeoutLocked &&
+      !awaitingCustomerReply
   );
 
   const turnTimer = usePersistentTimer({
@@ -589,9 +683,68 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
     },
   });
 
+  // Auto-resume interrupted CX_CUSTOMER turn, pending CX_EVALUATE, or pending native log save
+  useEffect(() => {
+    if (
+      submission?.id &&
+      chatState &&
+      awaitingCustomerReply &&
+      !customerTyping &&
+      !aiError &&
+      !turnActionLockRef.current &&
+      autoRecoverTurnRef.current !== chatState.turns.length
+    ) {
+      autoRecoverTurnRef.current = chatState.turns.length;
+      void requestNextCustomerTurn(submission.id, chatState);
+    }
+  }, [
+    submission?.id,
+    chatState,
+    awaitingCustomerReply,
+    customerTyping,
+    aiError,
+    requestNextCustomerTurn,
+  ]);
+
+  useEffect(() => {
+    if (
+      submission?.id &&
+      chatState?.phase === 'evaluating' &&
+      !chatState.evaluation &&
+      !evaluating &&
+      !aiError &&
+      !autoRecoverEvalRef.current
+    ) {
+      autoRecoverEvalRef.current = true;
+      void runEvaluation(submission.id, chatState);
+    }
+  }, [submission?.id, chatState, evaluating, aiError, runEvaluation]);
+
+  useEffect(() => {
+    if (
+      submission?.id &&
+      chatState?.phase === 'native' &&
+      chatState.evaluation &&
+      !submission.savedToLogs &&
+      !savingLogs
+    ) {
+      void persistFinalLogs(submission, chatState);
+    }
+  }, [submission, chatState, savingLogs, persistFinalLogs]);
+
   // "Look up" button: reveals hidden CRM facts and deducts 10 seconds from current reply timer
   const handleLookupFacts = async () => {
-    if (!submission?.id || !chatState || chatState.phase !== 'chatting') return;
+    if (
+      !submission?.id ||
+      !chatState ||
+      chatState.phase !== 'chatting' ||
+      customerTyping ||
+      timeoutLocked ||
+      awaitingCustomerReply ||
+      turnTimer.isExpired
+    ) {
+      return;
+    }
     if (chatState.lookupRevealed) return;
 
     const nextPenalty = chatState.currentTurnPenaltySec + CX_LOOKUP_PENALTY_SEC;
@@ -698,6 +851,14 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
       chatState.rewriteItems.every((i) => i.fixed || i.revealed)
   );
 
+  const allRewritesFilled = Boolean(
+    chatState &&
+      chatState.rewriteItems.length > 0 &&
+      chatState.rewriteItems.every(
+        (i) => i.fixed || i.revealed || i.draft.trim().length > 0
+      )
+  );
+
   const timerPct = Math.max(
     0,
     Math.min(100, Math.round((turnTimer.remainingSec / baseReplyLimitSec) * 100))
@@ -747,6 +908,17 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>Retry scenario</span>
+            </button>
+          )}
+          {submission?.id && chatState && awaitingCustomerReply && (
+            <button
+              type="button"
+              disabled={customerTyping}
+              onClick={() => void requestNextCustomerTurn(submission.id!, chatState)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-red-400/40 bg-red-500/15 px-3.5 text-xs font-semibold text-red-100 hover:bg-red-500/25 disabled:opacity-50 whitespace-nowrap"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Retry customer reply</span>
             </button>
           )}
           {submission?.id && chatState?.phase === 'evaluating' && (
@@ -944,7 +1116,7 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
               ))}
 
               {/* Active Customer Message Waiting for Agent Reply */}
-              {!customerTyping && (
+              {!customerTyping && !awaitingCustomerReply && (
                 <div className="flex flex-col items-start">
                   <span className="mb-1 font-mono text-[11px] text-amber-400/90">
                     {chatState.scenario.customerFirstName} · Turn {chatState.currentTurnNumber}
@@ -981,13 +1153,36 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
                 </div>
               )}
 
+              {awaitingCustomerReply && !customerTyping && (
+                <div className="rounded-md border border-amber-500/40 bg-amber-950/25 px-3 py-2 font-mono text-xs text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Your Turn {chatState.currentTurnNumber} reply is saved. Waiting on the next customer message.
+                  </span>
+                  {submission?.id && (
+                    <button
+                      type="button"
+                      onClick={() => void requestNextCustomerTurn(submission.id!, chatState)}
+                      className="inline-flex items-center gap-1 rounded border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>Retry customer reply</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               <StrictEditor
                 value={replyDraft}
                 onChange={setReplyDraft}
-                readOnly={customerTyping || timeoutLocked}
+                readOnly={
+                  customerTyping ||
+                  timeoutLocked ||
+                  awaitingCustomerReply ||
+                  turnTimer.isExpired
+                }
                 minRows={3}
                 placeholder={
-                  customerTyping
+                  customerTyping || awaitingCustomerReply
                     ? 'Waiting for customer reply...'
                     : 'Type your support reply (paste & spellcheck disabled)...'
                 }
@@ -997,7 +1192,13 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <button
                   type="button"
-                  disabled={chatState.lookupRevealed || customerTyping || timeoutLocked}
+                  disabled={
+                    chatState.lookupRevealed ||
+                    customerTyping ||
+                    timeoutLocked ||
+                    awaitingCustomerReply ||
+                    turnTimer.isExpired
+                  }
                   onClick={() => void handleLookupFacts()}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-slate-700 bg-[#0A0F19] px-4 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-500/60 hover:text-amber-300 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
                 >
@@ -1012,7 +1213,11 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
                 <button
                   type="button"
                   disabled={
-                    !replyDraft.trim() || customerTyping || timeoutLocked
+                    !replyDraft.trim() ||
+                    customerTyping ||
+                    timeoutLocked ||
+                    awaitingCustomerReply ||
+                    turnTimer.isExpired
                   }
                   onClick={() => void handleSendReply()}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 whitespace-nowrap"
@@ -1388,7 +1593,7 @@ export const CxChatScreen: React.FC<CxChatScreenProps> = ({
             {!allRewritesChecked ? (
               <button
                 type="button"
-                disabled={checkingRewrites}
+                disabled={checkingRewrites || !allRewritesFilled}
                 onClick={() => void handleCheckRewrites()}
                 className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-amber-500 px-6 py-3 text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-400 disabled:opacity-60 whitespace-nowrap"
               >

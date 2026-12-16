@@ -170,9 +170,9 @@ export const FlowModeScreen: React.FC<FlowModeScreenProps> = ({
 
         await addErrorLogsBatch(scope, errorEntries);
 
-        // Auto-detect unprompted vocab uses
+        // Auto-detect unprompted vocab uses (excluding sentences with word_choice/collocations errors)
         const sentences = splitSentencesFallback(sub.text);
-        const usedVocab = detectUsedVocabItems(sub.text, sentences);
+        const usedVocab = detectUsedVocabItems(sub.text, sentences, analysis.errors);
         for (const item of usedVocab) {
           await recordVocabUse(
             scope,
@@ -346,11 +346,14 @@ export const FlowModeScreen: React.FC<FlowModeScreenProps> = ({
     };
   }, []);
 
+  const [submittingFlow, setSubmittingFlow] = useState(false);
+
   const finalizeFlowWrite = useCallback(
     async (finalText: string, finalFreezes: number, overrideSub?: SubmissionDoc) => {
       const targetSub = overrideSub ?? submission;
       if (!targetSub?.id || !topic || submittingRef.current) return;
       submittingRef.current = true;
+      setSubmittingFlow(true);
       setAiError(null);
 
       try {
@@ -385,8 +388,11 @@ export const FlowModeScreen: React.FC<FlowModeScreenProps> = ({
         setSubmission(updatedSub);
 
         await runFlowAnalysis(updatedSub, topic);
+      } catch (err) {
+        setAiError(formatAiError(err));
       } finally {
         submittingRef.current = false;
+        setSubmittingFlow(false);
       }
     },
     [submission, topic, scope, runFlowAnalysis]
@@ -675,6 +681,7 @@ export const FlowModeScreen: React.FC<FlowModeScreenProps> = ({
             <StrictEditor
               value={text}
               onChange={setText}
+              readOnly={timer.isExpired || submittingFlow}
               disableBackspace={true}
               idleWarningSec={3}
               onIdleFreeze={handleIdleFreeze}
@@ -685,18 +692,33 @@ export const FlowModeScreen: React.FC<FlowModeScreenProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
               <span>
-                Auto-submits at 00:00. Timer cannot be paused.
+                {timer.isExpired
+                  ? 'Time is up. Editor locked — submitting your draft.'
+                  : 'Auto-submits at 00:00. Timer cannot be paused.'}
               </span>
 
-              {scope.testMode && (
-                <button
-                  type="button"
-                  onClick={() => void finalizeFlowWrite(text, freezes)}
-                  className="min-h-[38px] rounded-md border border-red-500/50 bg-red-950/40 px-3.5 py-1.5 font-mono text-xs font-medium text-red-200 hover:bg-red-900/40 whitespace-nowrap"
-                >
-                  Test Mode: Finish timer now
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {timer.isExpired && !submittingFlow && (
+                  <button
+                    type="button"
+                    onClick={() => void finalizeFlowWrite(text, freezes)}
+                    className="min-h-[38px] rounded-md bg-amber-500 px-4 py-1.5 font-mono text-xs font-semibold text-slate-950 hover:bg-amber-400 whitespace-nowrap"
+                  >
+                    Retry Submit
+                  </button>
+                )}
+
+                {scope.testMode && !timer.isExpired && (
+                  <button
+                    type="button"
+                    disabled={submittingFlow}
+                    onClick={() => void finalizeFlowWrite(text, freezes)}
+                    className="min-h-[38px] rounded-md border border-red-500/50 bg-red-950/40 px-3.5 py-1.5 font-mono text-xs font-medium text-red-200 hover:bg-red-900/40 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Test Mode: Finish timer now
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </section>

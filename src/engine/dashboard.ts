@@ -91,7 +91,7 @@ export interface DashboardBundle {
   baselines: {
     errorsPer100Baseline: number;
     errorsPer100Target: number;
-    articleBaseline: number;
+    articleBaseline: number | null;
     articleTarget: number;
     flowWpmBaseline: number;
     flowWpmTarget: number;
@@ -99,6 +99,7 @@ export interface DashboardBundle {
     fillersTarget: number;
     cxScoreTarget: number;
     cxReplyTargetSec: number;
+    vocabOwnedBaseline: number;
     vocabOwnedTarget: number;
   };
 }
@@ -292,24 +293,54 @@ export function buildDashboardBundle(params: {
     }
   }
 
-  // Chart 2: Errors by type over time (stacked, 4 Urdu-transfer types highlighted)
+  // Chart 2: Errors by type over time in errors per 100 words (stacked, 4 Urdu-transfer types highlighted)
+  // Matches the Baseline (7/100w) and Day 30 Target (3.5/100w) ReferenceLine units apples-to-apples.
   const errorsByType: ErrorsByTypePoint[] = [];
   for (const dayKey of allDayKeys) {
+    const metric = metricsByDay.get(dayKey);
     const dayErrors = errorsByDay.get(dayKey) ?? [];
     if (dayErrors.length === 0) continue;
-    let articles = 0;
-    let calques = 0;
-    let prepositions = 0;
-    let tense_aspect = 0;
-    let other = 0;
+
+    const daySubs = submissions.filter((s) => s.dayKey === dayKey);
+    const daySpeaking = speakingByDay.get(dayKey) ?? [];
+    const dayMocks = mocks.filter((mk) => mk.dayKey === dayKey);
+
+    const subWords = daySubs.reduce((sum, s) => sum + (s.wordCount ?? 0), 0);
+    const mockWords = dayMocks.reduce(
+      (sum, mk) => sum + (mk.evaluation.totalWordsWritten ?? 0),
+      0
+    );
+    const speakingWords = daySpeaking.reduce((sum, sl) => {
+      if (typeof sl.wordCount === 'number' && sl.wordCount > 0) return sum + sl.wordCount;
+      const wc = sl.transcript?.trim() ? sl.transcript.trim().split(/\s+/).length : 0;
+      return sum + wc;
+    }, 0);
+    const totalWords =
+      Math.max(metric?.wordsWritten ?? 0, subWords, mockWords) + speakingWords;
+    if (totalWords <= 0) continue;
+
+    let articlesCount = 0;
+    let calquesCount = 0;
+    let prepositionsCount = 0;
+    let tenseCount = 0;
+    let otherCount = 0;
     for (const e of dayErrors) {
-      if (e.type === 'articles') articles += 1;
-      else if (e.type === 'calques') calques += 1;
-      else if (e.type === 'prepositions') prepositions += 1;
-      else if (e.type === 'tense_aspect') tense_aspect += 1;
-      else other += 1;
+      if (e.type === 'articles') articlesCount += 1;
+      else if (e.type === 'calques') calquesCount += 1;
+      else if (e.type === 'prepositions') prepositionsCount += 1;
+      else if (e.type === 'tense_aspect') tenseCount += 1;
+      else otherCount += 1;
     }
-    const l1Total = articles + calques + prepositions + tense_aspect;
+
+    const per100 = (n: number) => round1((n / totalWords) * 100);
+    const articles = per100(articlesCount);
+    const calques = per100(calquesCount);
+    const prepositions = per100(prepositionsCount);
+    const tense_aspect = per100(tenseCount);
+    const other = per100(otherCount);
+    const l1Total = round1(articles + calques + prepositions + tense_aspect);
+    const total = round1((dayErrors.length / totalWords) * 100);
+
     errorsByType.push({
       dayKey,
       label: formatShortDayLabel(dayKey),
@@ -319,7 +350,7 @@ export function buildDashboardBundle(params: {
       tense_aspect,
       other,
       l1Total,
-      total: dayErrors.length,
+      total,
     });
   }
 
@@ -458,7 +489,7 @@ export function buildDashboardBundle(params: {
     baselines: {
       errorsPer100Baseline: seed.baseline.chatgptExam.metrics.essayErrorsPer100Words,
       errorsPer100Target: seed.baseline.day30Targets.errorsPer100Words,
-      articleBaseline: 2.5,
+      articleBaseline: null,
       articleTarget: seed.baseline.day30Targets.articleErrorsPer100Words,
       flowWpmBaseline: seed.baseline.chatgptExam.metrics.rapidWriteWpm,
       flowWpmTarget: seed.baseline.day30Targets.rapidWriteWpm,
@@ -466,6 +497,7 @@ export function buildDashboardBundle(params: {
       fillersTarget: seed.baseline.day30Targets.fillersPerMinute,
       cxScoreTarget: 80,
       cxReplyTargetSec: 60,
+      vocabOwnedBaseline: 0,
       vocabOwnedTarget: OWNED_VOCAB_DAY30_TARGET,
     },
   };

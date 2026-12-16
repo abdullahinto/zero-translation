@@ -37,6 +37,7 @@ import type {
   UserStateDoc,
   VocabProgressDoc,
 } from '../data/types';
+import { seed } from '../data/seed';
 import { buildDashboardBundle } from '../engine/dashboard';
 import { getPhaseForDay } from '../engine/day';
 
@@ -325,12 +326,12 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
               </ResponsiveContainer>
             </ChartCard>
 
-            {/* Chart 2: Errors by Type Over Time (Stacked, 4 Urdu-transfer types highlighted) */}
+            {/* Chart 2: Errors by Type Over Time (Stacked per 100 words, 4 Urdu-transfer types highlighted) */}
             <ChartCard
-              title="2. Errors by Type (Urdu L1 Highlighted)"
-              subtitle="Articles, Calques, Prepositions, and Tense/Aspect highlighted vs Other"
+              title="2. Errors by Type per 100 Words (Urdu L1 Highlighted)"
+              subtitle={`Per 100 words · Baseline ${bundle.baselines.errorsPer100Baseline} · Day 30 target ${bundle.baselines.errorsPer100Target}`}
               empty={bundle.errorsByType.length === 0}
-              emptyText="No logged errors across days yet."
+              emptyText="No logged errors with word counts across days yet."
             >
               <ResponsiveContainer width="100%" height={250}>
                 <BarChart
@@ -339,18 +340,30 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke={GRID_STROKE} />
                   <XAxis dataKey="label" tick={AXIS_TICK} stroke={GRID_STROKE} />
-                  <YAxis tick={AXIS_TICK} stroke={GRID_STROKE} allowDecimals={false} />
+                  <YAxis tick={AXIS_TICK} stroke={GRID_STROKE} domain={[0, 'auto']} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <ReferenceLine
                     y={bundle.baselines.errorsPer100Baseline}
                     stroke="#EF4444"
                     strokeDasharray="4 4"
+                    label={{
+                      value: `Base ${bundle.baselines.errorsPer100Baseline}/100w`,
+                      fill: '#FCA5A5',
+                      fontSize: 10,
+                      position: 'insideTopRight',
+                    }}
                   />
                   <ReferenceLine
                     y={bundle.baselines.errorsPer100Target}
                     stroke="#10B981"
                     strokeDasharray="4 4"
+                    label={{
+                      value: `Target ${bundle.baselines.errorsPer100Target}/100w`,
+                      fill: '#6EE7B7',
+                      fontSize: 10,
+                      position: 'insideBottomRight',
+                    }}
                   />
                   <Bar dataKey="articles" name="Articles (L1)" stackId="err" fill="#F59E0B" />
                   <Bar dataKey="calques" name="Calques (L1)" stackId="err" fill="#EF4444" />
@@ -374,7 +387,11 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
             {/* Chart 3: Article Errors per 100 Words */}
             <ChartCard
               title="3. Article Errors per 100 Words"
-              subtitle={`Baseline ~${bundle.baselines.articleBaseline} · Day 30 target ${bundle.baselines.articleTarget}`}
+              subtitle={
+                bundle.baselines.articleBaseline !== null
+                  ? `Baseline ${bundle.baselines.articleBaseline} · Day 30 target ${bundle.baselines.articleTarget}`
+                  : `Day 1 baseline not recorded · Day 30 target ${bundle.baselines.articleTarget} / 100 words`
+              }
               empty={bundle.articleErrorsPer100.length === 0}
               emptyText="Complete writing or speaking tasks to measure article accuracy."
             >
@@ -388,17 +405,19 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
                   <YAxis tick={AXIS_TICK} stroke={GRID_STROKE} domain={[0, 'auto']} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
-                  <ReferenceLine
-                    y={bundle.baselines.articleBaseline}
-                    stroke="#EF4444"
-                    strokeDasharray="4 4"
-                    label={{
-                      value: `Base ${bundle.baselines.articleBaseline}`,
-                      fill: '#FCA5A5',
-                      fontSize: 10,
-                      position: 'insideTopRight',
-                    }}
-                  />
+                  {bundle.baselines.articleBaseline !== null && (
+                    <ReferenceLine
+                      y={bundle.baselines.articleBaseline}
+                      stroke="#EF4444"
+                      strokeDasharray="4 4"
+                      label={{
+                        value: `Base ${bundle.baselines.articleBaseline}`,
+                        fill: '#FCA5A5',
+                        fontSize: 10,
+                        position: 'insideTopRight',
+                      }}
+                    />
+                  )}
                   <ReferenceLine
                     y={bundle.baselines.articleTarget}
                     stroke="#10B981"
@@ -623,7 +642,7 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
             {/* Chart 7: Vocab Status Funnel */}
             <ChartCard
               title="7. Vocabulary Status Funnel"
-              subtitle={`402 total phrases · Day 30 Owned target: ${bundle.baselines.vocabOwnedTarget}`}
+              subtitle={`${seed.vocab.length} total phrases · Day 1 Owned baseline: ${bundle.baselines.vocabOwnedBaseline} · Day 30 Owned target: ${bundle.baselines.vocabOwnedTarget}`}
               empty={false}
               emptyText=""
               className="lg:col-span-2"
@@ -637,6 +656,17 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
                   <XAxis dataKey="label" tick={AXIS_TICK} stroke={GRID_STROKE} />
                   <YAxis tick={AXIS_TICK} stroke={GRID_STROKE} allowDecimals={false} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} />
+                  <ReferenceLine
+                    y={bundle.baselines.vocabOwnedBaseline}
+                    stroke="#94A3B8"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: `Day 1 Base (${bundle.baselines.vocabOwnedBaseline})`,
+                      fill: '#CBD5E1',
+                      fontSize: 10,
+                      position: 'insideBottomRight',
+                    }}
+                  />
                   <ReferenceLine
                     y={bundle.baselines.vocabOwnedTarget}
                     stroke="#10B981"

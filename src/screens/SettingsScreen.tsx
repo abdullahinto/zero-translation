@@ -14,19 +14,25 @@ import {
 import {
   addErrorLog,
   checkFirebaseStatus,
+  resetPreSprintProgram,
   resetTestNamespace,
   type FirebaseStatusInfo,
   type RepoScope,
 } from '../data/repo';
 import {
+  clearTestAiCalls,
   DEFAULT_PRIMARY_MODEL,
   getAiCallsToday,
-  hasPreviewFallbackKey,
   type AppSettings,
 } from '../data/settings';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import type { UserStateDoc } from '../data/types';
-import { addDaysToDayKey, getKarachiDayKey } from '../engine/day';
+import {
+  addDaysToDayKey,
+  getKarachiDayKey,
+  isPreSprint,
+  SPRINT_START_DATE,
+} from '../engine/day';
 
 interface SettingsScreenProps {
   userEmail: string;
@@ -57,7 +63,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [showKey, setShowKey] = useState(false);
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
 
-  const [aiCallsToday, setAiCallsToday] = useState(() => getAiCallsToday(todayKey));
+  const [aiCallsToday, setAiCallsToday] = useState(() =>
+    getAiCallsToday(todayKey, settings.testMode)
+  );
   const [testingGemini, setTestingGemini] = useState(false);
   const [testResult, setTestResult] = useState<GeminiTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
@@ -67,11 +75,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [testActionBusy, setTestActionBusy] = useState(false);
   const [testActionMsg, setTestActionMsg] = useState<string | null>(null);
 
-  const previewFallbackAvailable = hasPreviewFallbackKey();
+  const [confirmPreSprintReset, setConfirmPreSprintReset] = useState(false);
+  const [preSprintResetBusy, setPreSprintResetBusy] = useState(false);
+  const [preSprintResetMsg, setPreSprintResetMsg] = useState<string | null>(null);
+  const [preSprintResetErr, setPreSprintResetErr] = useState<string | null>(null);
+
+  const canPreSprintReset = isPreSprint(todayKey, settings.testMode);
 
   useEffect(() => {
-    setAiCallsToday(getAiCallsToday(todayKey));
-  }, [todayKey]);
+    setAiCallsToday(getAiCallsToday(todayKey, settings.testMode));
+  }, [todayKey, settings.testMode]);
 
   const loadFbStatus = async () => {
     setCheckingFb(true);
@@ -137,7 +150,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         );
       }
     } finally {
-      setAiCallsToday(getAiCallsToday(todayKey));
+      setAiCallsToday(getAiCallsToday(todayKey, settings.testMode));
       setTestingGemini(false);
     }
   };
@@ -198,11 +211,35 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setTestActionMsg(null);
     try {
       await resetTestNamespace(scope.uid);
-      await onUpdateSettings({ fakeDayKey: getKarachiDayKey() });
+      clearTestAiCalls();
+      const resetDayKey = getKarachiDayKey();
+      await onUpdateSettings({ fakeDayKey: resetDayKey });
+      setAiCallsToday(getAiCallsToday(resetDayKey, true));
       await onRefreshState();
       setTestActionMsg('Test namespace wiped and re-seeded at Day 1.');
     } finally {
       setTestActionBusy(false);
+    }
+  };
+
+  const handlePreSprintReset = async () => {
+    if (!canPreSprintReset || preSprintResetBusy) return;
+    setPreSprintResetBusy(true);
+    setPreSprintResetMsg(null);
+    setPreSprintResetErr(null);
+    try {
+      await resetPreSprintProgram(scope.uid, todayKey);
+      await onRefreshState();
+      setConfirmPreSprintReset(false);
+      setPreSprintResetMsg(
+        `Program state and day logs cleared. Day 1 is ready for ${SPRINT_START_DATE}.`
+      );
+    } catch (err) {
+      setPreSprintResetErr(
+        err instanceof Error ? err.message : 'Unable to reset pre-sprint program state.'
+      );
+    } finally {
+      setPreSprintResetBusy(false);
     }
   };
 
@@ -231,7 +268,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </p>
             </div>
             <span className="font-mono text-xs tabular-nums text-slate-300 whitespace-nowrap">
-              AI calls today: {aiCallsToday}
+              AI calls today{settings.testMode ? ' (Test)' : ''}: {aiCallsToday}
             </span>
           </div>
 
@@ -263,11 +300,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
-              {!geminiKeyInput.trim() && previewFallbackAvailable && (
-                <p className="mt-1.5 text-xs text-slate-400">
-                  LocalStorage is empty — using preview environment API key fallback.
-                </p>
-              )}
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -529,6 +561,69 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </div>
               <PWAInstallButton />
             </div>
+
+            {canPreSprintReset && (
+              <div className="mt-5 border-t border-slate-800 pt-5 space-y-3">
+                <div>
+                  <p className="text-xs font-medium text-amber-300">
+                    Pre-Sprint Clean Start (before {SPRINT_START_DATE})
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                    Clears real <code className="font-mono text-slate-300">meta/state</code> and{' '}
+                    <code className="font-mono text-slate-300">days/</code> so Day 1 starts cleanly
+                    on {SPRINT_START_DATE}. Disabled permanently once the sprint starts.
+                  </p>
+                </div>
+
+                {!confirmPreSprintReset ? (
+                  <button
+                    type="button"
+                    disabled={preSprintResetBusy}
+                    onClick={() => {
+                      setConfirmPreSprintReset(true);
+                      setPreSprintResetMsg(null);
+                      setPreSprintResetErr(null);
+                    }}
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-amber-500/45 bg-amber-500/10 px-4 py-2 text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Reset program (pre-sprint only)</span>
+                  </button>
+                ) : (
+                  <div className="rounded-md border border-red-500/40 bg-red-950/25 p-3 space-y-2.5">
+                    <p className="text-xs text-red-200">
+                      Confirm clearing real <code className="font-mono">meta/state</code> and{' '}
+                      <code className="font-mono">days/</code>?
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={preSprintResetBusy}
+                        onClick={() => void handlePreSprintReset()}
+                        className="min-h-[38px] rounded-md bg-red-500 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-400 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {preSprintResetBusy ? 'Resetting...' : 'Confirm reset'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={preSprintResetBusy}
+                        onClick={() => setConfirmPreSprintReset(false)}
+                        className="min-h-[38px] rounded-md border border-slate-700 bg-[#0A0F19] px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-500 whitespace-nowrap"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {preSprintResetMsg && (
+                  <p className="text-xs text-emerald-400">{preSprintResetMsg}</p>
+                )}
+                {preSprintResetErr && (
+                  <p className="text-xs text-red-400">{preSprintResetErr}</p>
+                )}
+              </div>
+            )}
 
             <div className="mt-5 border-t border-slate-800 pt-5">
               <button

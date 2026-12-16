@@ -14,6 +14,7 @@ import { isBlockNotBuilt } from './enabledBlocks';
 const KARACHI_TZ = seed.profile.timezone || 'Asia/Karachi';
 const DAY_BOUNDARY_HOUR = seed.profile.dayBoundaryHour ?? 5;
 const MOCK_MILESTONE_DAYS = new Set([7, 14, 21, 30]);
+export const SPRINT_START_DATE = seed.profile.sprintStartDate || '2026-12-18';
 
 export const MAIN_TASK_LABELS: Record<string, string> = {
   story_star: 'STAR Story Drill',
@@ -72,6 +73,25 @@ export function getEffectiveDayKey(
 export function parseDayKeyToUtcMs(dayKey: string): number {
   const [y, m, d] = dayKey.split('-').map((v) => parseInt(v, 10));
   return Date.UTC(y, (m || 1) - 1, d || 1);
+}
+
+/**
+ * True only in real mode before the official sprint start dayKey (2026-12-18).
+ */
+export function isPreSprint(todayKey: string, testMode: boolean): boolean {
+  return !testMode && todayKey < SPRINT_START_DATE;
+}
+
+/**
+ * Exact UTC timestamp for SPRINT_START_DATE at 05:00 Asia/Karachi (UTC+5):
+ * 2026-12-18 05:00 PKT === 2026-12-18T00:00:00.000Z.
+ */
+export function getSprintStartUtcMs(): number {
+  const karachiOffsetHours = 5;
+  return (
+    parseDayKeyToUtcMs(SPRINT_START_DATE) +
+    (DAY_BOUNDARY_HOUR - karachiOffsetHours) * 60 * 60 * 1000
+  );
 }
 
 export function addDaysToDayKey(dayKey: string, deltaDays: number): string {
@@ -348,10 +368,17 @@ export interface DayEvaluationResult {
  * 3. Sprint (Days 1-30): 3rd miss -> RESET SPRINT (attempt += 1, day = 1, streak = 0, misses = 0, backlog cleared).
  * 4. Fluency Engine (31-60) / Polish (61-90): 3rd miss -> restart that phase (Day 31 or Day 61).
  */
+export interface EvaluateDayBoundaryOptions {
+  enforceSprintStart?: boolean;
+}
+
 export function evaluateDayBoundary(
   state: UserStateDoc,
-  todayKey: string
+  todayKey: string,
+  options: EvaluateDayBoundaryOptions = {}
 ): DayEvaluationResult {
+  const enforceSprintStart = options.enforceSprintStart ?? false;
+
   // Normalize older/partial documents gracefully
   const baseRequired =
     state.requiredToday && state.requiredToday.length > 0
@@ -370,6 +397,19 @@ export function evaluateDayBoundary(
     pendingResetNotice: state.pendingResetNotice ?? null,
   };
 
+  // Pre-sprint guard (real mode): never count misses or advance days before SPRINT_START_DATE
+  if (enforceSprintStart && todayKey < SPRINT_START_DATE) {
+    const changed = working.lastEvaluatedDayKey !== todayKey;
+    working.lastEvaluatedDayKey = todayKey;
+    return {
+      nextState: working,
+      changed,
+      missedDaysAdded: 0,
+      didReset: false,
+      shouldResetCurrentDayBlocks: false,
+    };
+  }
+
   if (!working.lastEvaluatedDayKey) {
     working.lastEvaluatedDayKey = todayKey;
     return {
@@ -379,6 +419,21 @@ export function evaluateDayBoundary(
       didReset: false,
       shouldResetCurrentDayBlocks: false,
     };
+  }
+
+  // If the account was touched prior to sprint start, clamp baseline to SPRINT_START_DATE
+  // so pre-sprint days never count as misses once Dec 18 arrives.
+  if (enforceSprintStart && working.lastEvaluatedDayKey < SPRINT_START_DATE) {
+    working.lastEvaluatedDayKey = SPRINT_START_DATE;
+    if (todayKey === SPRINT_START_DATE) {
+      return {
+        nextState: working,
+        changed: state.lastEvaluatedDayKey !== SPRINT_START_DATE,
+        missedDaysAdded: 0,
+        didReset: false,
+        shouldResetCurrentDayBlocks: false,
+      };
+    }
   }
 
   const daysElapsed = diffDayKeys(working.lastEvaluatedDayKey, todayKey);

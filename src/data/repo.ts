@@ -1,16 +1,21 @@
 import {
   addDoc,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
   getDoc,
   getDocs,
+  increment,
+  onSnapshot,
   query,
+  runTransaction,
   setDoc,
   where,
   writeBatch,
   type CollectionReference,
   type DocumentReference,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { getFirebaseDb, getPersistenceMode } from '../firebase/app';
 import { isFirebaseConfigured } from '../firebase/config';
@@ -37,8 +42,20 @@ import {
   isDoubleLoadActive,
   isProgramDayComplete,
   reconcileBlockStatuses,
+  SPRINT_START_DATE,
 } from '../engine/day';
 import { computeNextVocabState } from '../engine/vocab';
+
+function isOfflineTransactionError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code ?? '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    msg.includes('offline') ||
+    msg.includes('network')
+  );
+}
 
 export interface RepoScope {
   uid: string;
@@ -89,22 +106,20 @@ export async function bootstrapUserSpace(
   scope: RepoScope,
   todayKey: string
 ): Promise<BootstrappedData> {
+  const db = getFirebaseDb();
   const profileRef = scopedDoc(scope, 'meta', 'profile');
   const stateRef = scopedDoc(scope, 'meta', 'state');
 
-  const [profileSnap, stateSnap] = await Promise.all([
-    getDoc(profileRef),
-    getDoc(stateRef),
-  ]);
-
+  const initialProfileSnap = await getDoc(profileRef);
   let profile: UserProfileDoc;
-  if (!profileSnap.exists()) {
+
+  if (!initialProfileSnap.exists()) {
     profile = {
       ...seed.profile,
       attempt: 1,
       createdAt: Date.now(),
     };
-    const batch = writeBatch(getFirebaseDb());
+    const batch = writeBatch(db);
     batch.set(profileRef, profile);
 
     // Copy seed stories into Firestore on first sign-in
@@ -119,26 +134,80 @@ export async function bootstrapUserSpace(
 
     await batch.commit();
   } else {
-    profile = profileSnap.data() as UserProfileDoc;
+    profile = initialProfileSnap.data() as UserProfileDoc;
   }
 
   let state: UserStateDoc;
   let shouldResetCurrentDayBlocks = false;
+  const enforceSprintStart = !scope.testMode;
 
-  if (!stateSnap.exists()) {
-    state = createInitialUserState(todayKey);
-    await setDoc(stateRef, state);
-  } else {
-    const loadedState = stateSnap.data() as UserStateDoc;
-    const evaluation = evaluateDayBoundary(loadedState, todayKey);
-    state = evaluation.nextState;
-    shouldResetCurrentDayBlocks = evaluation.shouldResetCurrentDayBlocks;
+  try {
+    const txResult = await runTransaction(db, async (tx) => {
+      const [txProfileSnap, txStateSnap] = await Promise.all([
+        tx.get(profileRef),
+        tx.get(stateRef),
+      ]);
 
-    if (evaluation.changed) {
+      const txProfile: UserProfileDoc = txProfileSnap.exists()
+        ? (txProfileSnap.data() as UserProfileDoc)
+        : profile;
+
+      if (!txStateSnap.exists()) {
+        const freshState = createInitialUserState(todayKey);
+        tx.set(stateRef, freshState);
+        return {
+          profile: txProfile,
+          state: freshState,
+          shouldResetCurrentDayBlocks: false,
+        };
+      }
+
+      const loadedState = txStateSnap.data() as UserStateDoc;
+      const evaluation = evaluateDayBoundary(loadedState, todayKey, {
+        enforceSprintStart,
+      });
+
+      let nextProfile = txProfile;
+      if (evaluation.changed) {
+        tx.set(stateRef, evaluation.nextState);
+        if (evaluation.didReset && txProfile.attempt !== evaluation.nextState.attempt) {
+          nextProfile = { ...txProfile, attempt: evaluation.nextState.attempt };
+          tx.set(profileRef, nextProfile);
+        }
+      }
+
+      return {
+        profile: nextProfile,
+        state: evaluation.nextState,
+        shouldResetCurrentDayBlocks: evaluation.shouldResetCurrentDayBlocks,
+      };
+    });
+
+    profile = txResult.profile;
+    state = txResult.state;
+    shouldResetCurrentDayBlocks = txResult.shouldResetCurrentDayBlocks;
+  } catch (err) {
+    if (!isOfflineTransactionError(err)) {
+      throw err;
+    }
+    // Offline fallback using Firestore local cache
+    const stateSnap = await getDoc(stateRef);
+    if (!stateSnap.exists()) {
+      state = createInitialUserState(todayKey);
       await setDoc(stateRef, state);
-      if (evaluation.didReset && profile.attempt !== state.attempt) {
-        profile = { ...profile, attempt: state.attempt };
-        await setDoc(profileRef, profile);
+    } else {
+      const loadedState = stateSnap.data() as UserStateDoc;
+      const evaluation = evaluateDayBoundary(loadedState, todayKey, {
+        enforceSprintStart,
+      });
+      state = evaluation.nextState;
+      shouldResetCurrentDayBlocks = evaluation.shouldResetCurrentDayBlocks;
+      if (evaluation.changed) {
+        await setDoc(stateRef, state);
+        if (evaluation.didReset && profile.attempt !== state.attempt) {
+          profile = { ...profile, attempt: state.attempt };
+          await setDoc(profileRef, profile);
+        }
       }
     }
   }
@@ -177,6 +246,45 @@ export async function bootstrapUserSpace(
     attemptDays,
     errorCount,
   };
+}
+
+export function subscribeToUserState(
+  scope: RepoScope,
+  onChange: (state: UserStateDoc | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    scopedDoc(scope, 'meta', 'state'),
+    (snap) => {
+      onChange(snap.exists() ? (snap.data() as UserStateDoc) : null);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeToAttemptDays(
+  scope: RepoScope,
+  attempt: number,
+  onChange: (days: Record<number, ProgramDayDoc>) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(scopedCol(scope, 'days'), where('attempt', '==', attempt));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map: Record<number, ProgramDayDoc> = {};
+      snap.forEach((d) => {
+        const data = d.data() as ProgramDayDoc;
+        map[data.programDay] = data;
+      });
+      onChange(map);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
 }
 
 export function getDisplayProgramDay(state: UserStateDoc, todayKey: string): number {
@@ -345,68 +453,206 @@ export interface CompleteBlockResult {
 
 export async function completeBlock(
   scope: RepoScope,
-  state: UserStateDoc,
+  fallbackState: UserStateDoc,
   dayDoc: ProgramDayDoc,
   blockId: DailyBlockId,
   todayKey: string,
   resultRef: string | null = null
 ): Promise<CompleteBlockResult> {
-  const existing = dayDoc.blocks[blockId];
+  const db = getFirebaseDb();
+  const stateRef = scopedDoc(scope, 'meta', 'state');
+  const dayRef = scopedDoc(scope, 'days', getDayDocId(dayDoc.attempt, dayDoc.programDay));
+  const candidateNextProgramDay = Math.min(
+    seed.profile.programLengthDays,
+    dayDoc.programDay + 1
+  );
+  const nextDayRef = scopedDoc(
+    scope,
+    'days',
+    getDayDocId(dayDoc.attempt, candidateNextProgramDay)
+  );
   const now = Date.now();
 
-  const nextBlocks = reconcileBlockStatuses(dayDoc.programDay, {
-    ...dayDoc.blocks,
-    [blockId]: {
-      status: 'done',
-      startedAt: existing?.startedAt ?? now,
-      completedAt: now,
-      resultRef: resultRef ?? existing?.resultRef ?? null,
-    },
-  });
-
-  let updatedDayDoc: ProgramDayDoc = {
-    ...dayDoc,
-    startedDayKey: dayDoc.startedDayKey ?? todayKey,
-    blocks: nextBlocks,
-  };
-
-  const dayCompleted = isProgramDayComplete(updatedDayDoc);
-  let updatedState = state;
-  let nextActiveDayDoc = updatedDayDoc;
-
-  if (dayCompleted) {
-    updatedDayDoc = {
-      ...updatedDayDoc,
-      completedDayKey: todayKey,
-    };
-    await saveProgramDay(scope, updatedDayDoc);
-
-    updatedState = applyProgramDayCompleted(state, updatedDayDoc.programDay, todayKey);
-    await saveUserState(scope, updatedState);
-
-    // If Double Load still has a second required day today, create & load it immediately
-    if (
-      updatedState.dayQuotaCompletedOn !== todayKey &&
-      updatedState.currentProgramDay !== updatedDayDoc.programDay
-    ) {
-      nextActiveDayDoc = await getOrCreateProgramDay(
-        scope,
-        updatedState.attempt,
-        updatedState.currentProgramDay,
-        isDoubleLoadActive(updatedState),
-        todayKey
-      );
+  const applyCompletion = (
+    liveState: UserStateDoc,
+    liveDayDoc: ProgramDayDoc,
+    existingNextDayDoc: ProgramDayDoc | null
+  ): {
+    result: CompleteBlockResult;
+    writeDay: boolean;
+    writeState: boolean;
+    writeNextDay: ProgramDayDoc | null;
+  } => {
+    // Reject stale-attempt writes if another tab already triggered a reset
+    if (liveState.attempt !== liveDayDoc.attempt) {
+      return {
+        result: {
+          updatedDayDoc: liveDayDoc,
+          updatedState: liveState,
+          nextActiveDayDoc: liveDayDoc,
+          dayCompleted: Boolean(liveDayDoc.completedDayKey),
+        },
+        writeDay: false,
+        writeState: false,
+        writeNextDay: null,
+      };
     }
-  } else {
-    await saveProgramDay(scope, updatedDayDoc);
-  }
 
-  return {
-    updatedDayDoc,
-    updatedState,
-    nextActiveDayDoc,
-    dayCompleted,
+    // Idempotent guard: if another tab already marked this block done, do not double-advance
+    const existing = liveDayDoc.blocks[blockId];
+    if (existing?.status === 'done') {
+      const nextActive =
+        liveState.currentProgramDay === candidateNextProgramDay && existingNextDayDoc
+          ? existingNextDayDoc
+          : liveDayDoc;
+      return {
+        result: {
+          updatedDayDoc: liveDayDoc,
+          updatedState: liveState,
+          nextActiveDayDoc: nextActive,
+          dayCompleted: Boolean(liveDayDoc.completedDayKey) || isProgramDayComplete(liveDayDoc),
+        },
+        writeDay: false,
+        writeState: false,
+        writeNextDay: null,
+      };
+    }
+
+    const nextBlocks = reconcileBlockStatuses(liveDayDoc.programDay, {
+      ...liveDayDoc.blocks,
+      [blockId]: {
+        status: 'done',
+        startedAt: existing?.startedAt ?? now,
+        completedAt: now,
+        resultRef: resultRef ?? existing?.resultRef ?? null,
+      },
+    });
+
+    let updatedDayDoc: ProgramDayDoc = {
+      ...liveDayDoc,
+      startedDayKey: liveDayDoc.startedDayKey ?? todayKey,
+      blocks: nextBlocks,
+    };
+
+    const dayCompleted = isProgramDayComplete(updatedDayDoc);
+    let updatedState = liveState;
+    let nextActiveDayDoc = updatedDayDoc;
+    let writeNextDay: ProgramDayDoc | null = null;
+
+    if (dayCompleted) {
+      updatedDayDoc = {
+        ...updatedDayDoc,
+        completedDayKey: todayKey,
+      };
+      updatedState = applyProgramDayCompleted(liveState, updatedDayDoc.programDay, todayKey);
+
+      if (
+        updatedState.dayQuotaCompletedOn !== todayKey &&
+        updatedState.currentProgramDay !== updatedDayDoc.programDay
+      ) {
+        if (existingNextDayDoc && !existingNextDayDoc.completedDayKey) {
+          const nextDoubleLoad = isDoubleLoadActive(updatedState);
+          nextActiveDayDoc =
+            existingNextDayDoc.isDoubleLoad !== nextDoubleLoad
+              ? { ...existingNextDayDoc, isDoubleLoad: nextDoubleLoad }
+              : existingNextDayDoc;
+          if (existingNextDayDoc.isDoubleLoad !== nextDoubleLoad) {
+            writeNextDay = nextActiveDayDoc;
+          }
+        } else if (existingNextDayDoc) {
+          nextActiveDayDoc = existingNextDayDoc;
+        } else {
+          nextActiveDayDoc = createInitialDayDoc(
+            updatedState.currentProgramDay,
+            updatedState.attempt,
+            isDoubleLoadActive(updatedState),
+            todayKey
+          );
+          writeNextDay = nextActiveDayDoc;
+        }
+      }
+    }
+
+    return {
+      result: {
+        updatedDayDoc,
+        updatedState,
+        nextActiveDayDoc,
+        dayCompleted,
+      },
+      writeDay: true,
+      writeState: dayCompleted,
+      writeNextDay,
+    };
   };
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      // Firestore requires all reads before any writes inside a transaction
+      const readPromises = [tx.get(stateRef), tx.get(dayRef)];
+      if (candidateNextProgramDay !== dayDoc.programDay) {
+        readPromises.push(tx.get(nextDayRef));
+      }
+      const [stateSnap, daySnap, nextDaySnap] = await Promise.all(readPromises);
+
+      const liveState = stateSnap.exists()
+        ? (stateSnap.data() as UserStateDoc)
+        : fallbackState;
+      const liveDayDoc = daySnap.exists()
+        ? (daySnap.data() as ProgramDayDoc)
+        : dayDoc;
+      const existingNextDayDoc =
+        nextDaySnap && nextDaySnap.exists()
+          ? (nextDaySnap.data() as ProgramDayDoc)
+          : null;
+
+      const plan = applyCompletion(liveState, liveDayDoc, existingNextDayDoc);
+
+      if (plan.writeDay) {
+        tx.set(dayRef, plan.result.updatedDayDoc);
+      }
+      if (plan.writeState) {
+        tx.set(stateRef, plan.result.updatedState);
+      }
+      if (plan.writeNextDay) {
+        tx.set(nextDayRef, plan.writeNextDay);
+      }
+
+      return plan.result;
+    });
+  } catch (err) {
+    if (!isOfflineTransactionError(err)) {
+      throw err;
+    }
+    // Offline fallback: write to Firestore local cache so progress is never lost offline
+    const [stateSnap, daySnap, nextDaySnap] = await Promise.all([
+      getDoc(stateRef),
+      getDoc(dayRef),
+      candidateNextProgramDay !== dayDoc.programDay ? getDoc(nextDayRef) : Promise.resolve(null),
+    ]);
+    const liveState = stateSnap.exists()
+      ? (stateSnap.data() as UserStateDoc)
+      : fallbackState;
+    const liveDayDoc = daySnap.exists()
+      ? (daySnap.data() as ProgramDayDoc)
+      : dayDoc;
+    const existingNextDayDoc =
+      nextDaySnap && nextDaySnap.exists()
+        ? (nextDaySnap.data() as ProgramDayDoc)
+        : null;
+
+    const plan = applyCompletion(liveState, liveDayDoc, existingNextDayDoc);
+    if (plan.writeDay) {
+      await setDoc(dayRef, plan.result.updatedDayDoc);
+    }
+    if (plan.writeState) {
+      await setDoc(stateRef, plan.result.updatedState);
+    }
+    if (plan.writeNextDay) {
+      await setDoc(nextDayRef, plan.writeNextDay);
+    }
+    return plan.result;
+  }
 }
 
 export async function attachBlockSession(
@@ -462,12 +708,33 @@ function stripUndefined<T>(value: T): T {
   return value;
 }
 
+export function getDeterministicSubmissionId(
+  attempt: number,
+  programDay: number,
+  dayKey: string | undefined,
+  kind: string
+): string {
+  const safeKind = kind.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeDayKey = (dayKey ?? 'nodate').replace(/[^0-9-]/g, '');
+  return `sub_${attempt}_d${programDay}_${safeDayKey}_${safeKind}`;
+}
+
 export async function saveSubmission(
   scope: RepoScope,
-  submission: Omit<SubmissionDoc, 'id'>
+  submission: Omit<SubmissionDoc, 'id'>,
+  deterministicId?: string
 ): Promise<string> {
-  const ref = await addDoc(scopedCol(scope, 'submissions'), stripUndefined(submission));
-  return ref.id;
+  const docId =
+    deterministicId ??
+    getDeterministicSubmissionId(
+      submission.attempt,
+      submission.programDay,
+      submission.dayKey,
+      submission.kind
+    );
+  const ref = scopedDoc(scope, 'submissions', docId);
+  await setDoc(ref, stripUndefined(submission), { merge: true });
+  return docId;
 }
 
 export async function getSubmission(
@@ -573,11 +840,13 @@ export async function addErrorLogsBatch(
   const col = scopedCol(scope, 'errors');
   const ids: string[] = [];
 
-  for (const entry of entries) {
-    const docRef = doc(col);
-    batch.set(docRef, stripUndefined(entry));
+  entries.forEach((entry, idx) => {
+    const docRef = entry.submissionId
+      ? scopedDoc(scope, 'errors', `err_${entry.submissionId}_${idx}`)
+      : doc(col);
+    batch.set(docRef, stripUndefined(entry), { merge: true });
     ids.push(docRef.id);
-  }
+  });
 
   await batch.commit();
   return ids;
@@ -721,12 +990,32 @@ export async function saveStoryDraftAndFinal(
   }
 }
 
+export function getDeterministicSpeakingLogId(
+  programDay: number | undefined,
+  dayKey: string
+): string {
+  return `speak_d${programDay ?? 0}_${dayKey}`;
+}
+
 export async function addSpeakingLog(
   scope: RepoScope,
-  entry: Omit<SpeakingLogDoc, 'id'>
+  entry: Omit<SpeakingLogDoc, 'id'>,
+  deterministicId?: string
 ): Promise<string> {
-  const ref = await addDoc(scopedCol(scope, 'speakingLogs'), stripUndefined(entry));
-  return ref.id;
+  const docId =
+    deterministicId ?? getDeterministicSpeakingLogId(entry.programDay, entry.dayKey);
+  const ref = scopedDoc(scope, 'speakingLogs', docId);
+  await setDoc(ref, stripUndefined(entry), { merge: true });
+  return docId;
+}
+
+export async function getSpeakingLog(
+  scope: RepoScope,
+  docId: string
+): Promise<SpeakingLogDoc | null> {
+  const snap = await getDoc(scopedDoc(scope, 'speakingLogs', docId));
+  if (!snap.exists()) return null;
+  return { id: snap.id, ...(snap.data() as Omit<SpeakingLogDoc, 'id'>) };
 }
 
 export async function getSpeakingLogs(scope: RepoScope): Promise<SpeakingLogDoc[]> {
@@ -777,8 +1066,10 @@ export async function saveMockDoc(
   scope: RepoScope,
   mockDoc: Omit<MockDoc, 'id'>
 ): Promise<string> {
-  const ref = await addDoc(scopedCol(scope, 'mocks'), stripUndefined(mockDoc));
-  return ref.id;
+  const docId = `mock_a${mockDoc.attempt}_d${mockDoc.programDay}_${mockDoc.dayKey}`;
+  const ref = scopedDoc(scope, 'mocks', docId);
+  await setDoc(ref, stripUndefined(mockDoc), { merge: true });
+  return docId;
 }
 
 export async function getMockDocs(scope: RepoScope): Promise<MockDoc[]> {
@@ -800,93 +1091,125 @@ export async function upsertDailyMetric(
     completedProgramDay?: number;
   }
 ): Promise<DailyMetricDoc> {
-  const existing = await getDailyMetric(scope, dayKey);
-  const completedDays = new Set<number>(existing?.programDaysCompleted ?? []);
+  const ref = scopedDoc(scope, 'metrics', dayKey);
+  const atomicPayload: Record<string, unknown> = { dayKey };
+
   if (patch.completedProgramDay !== undefined) {
-    completedDays.add(patch.completedProgramDay);
+    atomicPayload.programDaysCompleted = arrayUnion(patch.completedProgramDay);
+  } else if (patch.programDaysCompleted !== undefined) {
+    atomicPayload.programDaysCompleted = patch.programDaysCompleted;
   }
 
-  const nextSpeakingMinutes =
-    patch.speakingMinutes !== undefined
-      ? patch.speakingMinutes
-      : patch.addSpeakingMinutes !== undefined
-        ? (existing?.speakingMinutes ?? 0) + patch.addSpeakingMinutes
-        : existing?.speakingMinutes;
+  if (patch.wordsWritten !== undefined) {
+    atomicPayload.wordsWritten = patch.wordsWritten;
+  } else if (patch.addWords !== undefined && patch.addWords !== 0) {
+    atomicPayload.wordsWritten = increment(patch.addWords);
+  }
 
-  const nextHumanMinutes =
-    patch.humanMinutes !== undefined
-      ? patch.humanMinutes
-      : patch.addHumanMinutes !== undefined
-        ? (existing?.humanMinutes ?? 0) + patch.addHumanMinutes
-        : existing?.humanMinutes;
+  if (patch.errorsLogged !== undefined) {
+    atomicPayload.errorsLogged = patch.errorsLogged;
+  } else if (patch.addErrors !== undefined && patch.addErrors !== 0) {
+    atomicPayload.errorsLogged = increment(patch.addErrors);
+  }
 
-  const nextAiMinutes =
-    patch.aiMinutes !== undefined
-      ? patch.aiMinutes
-      : patch.addAiMinutes !== undefined
-        ? (existing?.aiMinutes ?? 0) + patch.addAiMinutes
-        : existing?.aiMinutes;
+  if (patch.speakingMinutes !== undefined) {
+    atomicPayload.speakingMinutes = patch.speakingMinutes;
+  } else if (patch.addSpeakingMinutes !== undefined && patch.addSpeakingMinutes !== 0) {
+    atomicPayload.speakingMinutes = increment(patch.addSpeakingMinutes);
+  }
 
-  const merged = stripUndefined<DailyMetricDoc>({
-    dayKey,
-    programDaysCompleted: Array.from(completedDays).sort((a, b) => a - b),
-    wordsWritten: (existing?.wordsWritten ?? 0) + (patch.addWords ?? 0),
-    errorsLogged: (existing?.errorsLogged ?? 0) + (patch.addErrors ?? 0),
-    mainTaskScore:
-      patch.mainTaskScore !== undefined
-        ? patch.mainTaskScore
-        : (existing?.mainTaskScore ?? null),
-    errorsPer100Words:
-      patch.errorsPer100Words !== undefined
-        ? patch.errorsPer100Words
-        : (existing?.errorsPer100Words ?? null),
-    mainTaskKind:
-      patch.mainTaskKind !== undefined
-        ? patch.mainTaskKind
-        : (existing?.mainTaskKind ?? null),
-    mainTaskSubmissionId:
-      patch.mainTaskSubmissionId !== undefined
-        ? patch.mainTaskSubmissionId
-        : (existing?.mainTaskSubmissionId ?? null),
-    flowWpm:
-      patch.flowWpm !== undefined
-        ? patch.flowWpm
-        : (existing?.flowWpm ?? null),
-    flowFreezes:
-      patch.flowFreezes !== undefined
-        ? patch.flowFreezes
-        : (existing?.flowFreezes ?? null),
-    gymCorrect:
-      patch.gymCorrect !== undefined
-        ? patch.gymCorrect
-        : (existing?.gymCorrect ?? null),
-    gymTotal:
-      patch.gymTotal !== undefined
-        ? patch.gymTotal
-        : (existing?.gymTotal ?? null),
-    vocabChecked:
-      patch.vocabChecked !== undefined
-        ? patch.vocabChecked
-        : (existing?.vocabChecked ?? null),
-    vocabPassed:
-      patch.vocabPassed !== undefined
-        ? patch.vocabPassed
-        : (existing?.vocabPassed ?? null),
-    speakingMinutes: nextSpeakingMinutes,
-    humanMinutes: nextHumanMinutes,
-    aiMinutes: nextAiMinutes,
-    fillersPerMinute:
-      patch.fillersPerMinute !== undefined
-        ? patch.fillersPerMinute
-        : (existing?.fillersPerMinute ?? null),
-    writingMinutes:
-      patch.writingMinutes !== undefined
-        ? patch.writingMinutes
-        : existing?.writingMinutes,
-  });
+  if (patch.humanMinutes !== undefined) {
+    atomicPayload.humanMinutes = patch.humanMinutes;
+  } else if (patch.addHumanMinutes !== undefined && patch.addHumanMinutes !== 0) {
+    atomicPayload.humanMinutes = increment(patch.addHumanMinutes);
+  }
 
-  await setDoc(scopedDoc(scope, 'metrics', dayKey), merged, { merge: true });
-  return merged;
+  if (patch.aiMinutes !== undefined) {
+    atomicPayload.aiMinutes = patch.aiMinutes;
+  } else if (patch.addAiMinutes !== undefined && patch.addAiMinutes !== 0) {
+    atomicPayload.aiMinutes = increment(patch.addAiMinutes);
+  }
+
+  const directFields = [
+    'mainTaskScore',
+    'errorsPer100Words',
+    'mainTaskKind',
+    'mainTaskSubmissionId',
+    'flowWpm',
+    'flowFreezes',
+    'gymCorrect',
+    'gymTotal',
+    'vocabChecked',
+    'vocabPassed',
+    'fillersPerMinute',
+    'writingMinutes',
+  ] as const;
+
+  for (const field of directFields) {
+    if (patch[field] !== undefined) {
+      atomicPayload[field] = patch[field];
+    }
+  }
+
+  await setDoc(ref, atomicPayload, { merge: true });
+
+  const latest = await getDailyMetric(scope, dayKey);
+  return (
+    latest ?? {
+      dayKey,
+      programDaysCompleted:
+        patch.completedProgramDay !== undefined ? [patch.completedProgramDay] : [],
+      wordsWritten: patch.wordsWritten ?? patch.addWords ?? 0,
+      errorsLogged: patch.errorsLogged ?? patch.addErrors ?? 0,
+      mainTaskScore: patch.mainTaskScore ?? null,
+      errorsPer100Words: patch.errorsPer100Words ?? null,
+      mainTaskKind: patch.mainTaskKind ?? null,
+      mainTaskSubmissionId: patch.mainTaskSubmissionId ?? null,
+      flowWpm: patch.flowWpm ?? null,
+      flowFreezes: patch.flowFreezes ?? null,
+      gymCorrect: patch.gymCorrect ?? null,
+      gymTotal: patch.gymTotal ?? null,
+      vocabChecked: patch.vocabChecked ?? null,
+      vocabPassed: patch.vocabPassed ?? null,
+      speakingMinutes: patch.speakingMinutes ?? patch.addSpeakingMinutes,
+      humanMinutes: patch.humanMinutes ?? patch.addHumanMinutes,
+      aiMinutes: patch.aiMinutes ?? patch.addAiMinutes,
+      fillersPerMinute: patch.fillersPerMinute ?? null,
+      writingMinutes: patch.writingMinutes,
+    }
+  );
+}
+
+/**
+ * Pre-sprint clean reset (real mode ONLY, strictly while todayKey < SPRINT_START_DATE).
+ * Clears meta/state and all docs in days/ so Day 1 starts cleanly on 2026-12-18.
+ * Preserves errors, vocab, stories, speakingLogs, and test sandbox.
+ */
+export async function resetPreSprintProgram(
+  uid: string,
+  todayKey: string
+): Promise<void> {
+  if (todayKey >= SPRINT_START_DATE) {
+    throw new Error(
+      `Pre-sprint reset is permanently disabled once ${SPRINT_START_DATE} begins.`
+    );
+  }
+  const realScope: RepoScope = { uid, testMode: false };
+  const db = getFirebaseDb();
+
+  const daysSnap = await getDocs(scopedCol(realScope, 'days'));
+  const profileRef = scopedDoc(realScope, 'meta', 'profile');
+  const profileSnap = await getDoc(profileRef);
+
+  const batch = writeBatch(db);
+  batch.delete(scopedDoc(realScope, 'meta', 'state'));
+  for (const d of daysSnap.docs) {
+    batch.delete(d.ref);
+  }
+  if (profileSnap.exists()) {
+    batch.set(profileRef, { attempt: 1 }, { merge: true });
+  }
+  await batch.commit();
 }
 
 /**

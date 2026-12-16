@@ -15,6 +15,7 @@ import type {
   VocabProgressDoc,
 } from '../data/types';
 import { computeCxObjectiveMetrics } from './cxChat';
+import { isCopiedFromExample } from './vocab';
 
 export const MOCK_EC_LIMIT_SEC = 10 * 60;
 export const MOCK_CX_TOTAL_TURNS = 6;
@@ -301,14 +302,25 @@ export async function evaluateMockSession(
     },
   };
 
+  let maxEligibleVocabCount = state.vocabItems.length;
   if (state.isFullRetest) {
-    payload.section5_vocabTest = state.vocabItems.map((v) => ({
-      vocabId: v.vocabId,
-      targetPhrase: v.phrase,
-      meaning: v.meaning,
-      bookExample: v.example,
-      learnerSentence: (state.vocabSentences[v.vocabId] ?? '').trim(),
-    }));
+    let eligible = 0;
+    payload.section5_vocabTest = state.vocabItems.map((v) => {
+      const learnerSentence = (state.vocabSentences[v.vocabId] ?? '').trim();
+      const localCopyDetected = isCopiedFromExample(learnerSentence, v.example);
+      if (learnerSentence.length > 0 && !localCopyDetected) {
+        eligible += 1;
+      }
+      return {
+        vocabId: v.vocabId,
+        targetPhrase: v.phrase,
+        meaning: v.meaning,
+        bookExample: v.example,
+        learnerSentence,
+        localCopyDetected,
+      };
+    });
+    maxEligibleVocabCount = eligible;
     payload.section6_flowMode = {
       topic: state.flowTopicPrompt,
       wordCount: flowWords,
@@ -333,6 +345,15 @@ export async function evaluateMockSession(
     ? state.flowWpm ?? Math.round((flowWords / 5) * 10) / 10
     : null;
 
+  const cappedVocabPassedCount =
+    state.isFullRetest && typeof raw.vocabPassedCount === 'number'
+      ? Math.max(0, Math.min(maxEligibleVocabCount, Math.round(raw.vocabPassedCount)))
+      : null;
+  const maxVocabScore =
+    state.isFullRetest && state.vocabItems.length > 0
+      ? Math.round((maxEligibleVocabCount / state.vocabItems.length) * 100)
+      : 100;
+
   return {
     ...raw,
     sectionScores: {
@@ -342,7 +363,7 @@ export async function evaluateMockSession(
       essay: clamp100(raw.sectionScores.essay),
       vocab:
         state.isFullRetest && typeof raw.sectionScores.vocab === 'number'
-          ? clamp100(raw.sectionScores.vocab)
+          ? Math.min(maxVocabScore, clamp100(raw.sectionScores.vocab))
           : null,
       flow:
         state.isFullRetest && typeof raw.sectionScores.flow === 'number'
@@ -360,10 +381,7 @@ export async function evaluateMockSession(
     cxChatTimeouts: cxObjective.timeouts,
     flowWpm: measuredFlowWpm,
     flowFreezes: state.isFullRetest ? state.flowFreezes : null,
-    vocabPassedCount:
-      state.isFullRetest && typeof raw.vocabPassedCount === 'number'
-        ? Math.max(0, Math.min(10, Math.round(raw.vocabPassedCount)))
-        : null,
+    vocabPassedCount: cappedVocabPassedCount,
     totalWordsWritten,
     topErrorPatterns: (raw.topErrorPatterns ?? []).slice(0, 5),
     cefrBySkill: state.isFullRetest ? raw.cefrBySkill ?? [] : undefined,

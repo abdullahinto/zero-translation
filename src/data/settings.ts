@@ -75,30 +75,26 @@ export function saveSettings(next: Partial<AppSettings>): AppSettings {
 
 export function getStoredGeminiKey(): string {
   try {
-    const stored = localStorage.getItem(KEYS.GEMINI_KEY)?.trim();
-    if (stored) return stored;
+    return localStorage.getItem(KEYS.GEMINI_KEY)?.trim() ?? '';
   } catch {
-    // ignore
+    return '';
   }
-  // Fallback for AI Studio preview environment only
-  const envApiKey =
-    (typeof process !== 'undefined' && process.env?.API_KEY) ||
-    (typeof process !== 'undefined' && process.env?.GEMINI_API_KEY) ||
-    '';
-  return envApiKey.trim();
 }
 
-export function hasPreviewFallbackKey(): boolean {
-  const envApiKey =
-    (typeof process !== 'undefined' && process.env?.API_KEY) ||
-    (typeof process !== 'undefined' && process.env?.GEMINI_API_KEY) ||
-    '';
-  return Boolean(envApiKey.trim());
+function getAiCallsStorageKey(dayKey: string, testMode?: boolean): string {
+  const isTest = testMode !== undefined ? testMode : loadSettings().testMode;
+  return `${KEYS.AI_CALLS_PREFIX}${isTest ? 'test' : 'real'}_${dayKey}`;
 }
 
-export function getAiCallsToday(dayKey: string): number {
+export function getAiCallsToday(dayKey: string, testMode?: boolean): number {
+  const isTest = testMode !== undefined ? testMode : loadSettings().testMode;
   try {
-    const raw = localStorage.getItem(`${KEYS.AI_CALLS_PREFIX}${dayKey}`);
+    const primaryKey = getAiCallsStorageKey(dayKey, isTest);
+    let raw = localStorage.getItem(primaryKey);
+    // Read fallback for pre-namespace real-mode key
+    if (raw === null && !isTest) {
+      raw = localStorage.getItem(`${KEYS.AI_CALLS_PREFIX}${dayKey}`);
+    }
     const parsed = raw ? parseInt(raw, 10) : 0;
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
   } catch {
@@ -106,12 +102,31 @@ export function getAiCallsToday(dayKey: string): number {
   }
 }
 
-export function incrementAiCallsToday(dayKey: string): number {
-  const next = getAiCallsToday(dayKey) + 1;
+export function incrementAiCallsToday(dayKey: string, testMode?: boolean): number {
+  const isTest = testMode !== undefined ? testMode : loadSettings().testMode;
+  const next = getAiCallsToday(dayKey, isTest) + 1;
   try {
-    localStorage.setItem(`${KEYS.AI_CALLS_PREFIX}${dayKey}`, String(next));
+    localStorage.setItem(getAiCallsStorageKey(dayKey, isTest), String(next));
   } catch {
     // ignore
   }
   return next;
+}
+
+export function clearTestAiCalls(): void {
+  try {
+    const testPrefix = `${KEYS.AI_CALLS_PREFIX}test_`;
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(testPrefix)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore
+  }
 }

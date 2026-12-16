@@ -4,6 +4,7 @@ import { buildMergedStoryBank } from '../components/dashboard/StoryBankView';
 import { StrictEditor } from '../components/StrictEditor';
 import {
   attachBlockSession,
+  getDeterministicSubmissionId,
   getStories,
   getSubmission,
   saveSubmission,
@@ -53,17 +54,22 @@ export function IbexFinalPrepScreen({
       setLoading(true);
       setError(null);
       try {
-        const existingRef = dayDoc.blocks.main?.resultRef ?? null;
-        if (existingRef) {
-          const sub = await getSubmission(scope, existingRef);
-          if (active && sub?.ibexPrepState?.cards?.length) {
-            setSubmissionId(existingRef);
-            setCards(sub.ibexPrepState.cards);
-            const firstIncomplete = sub.ibexPrepState.cards.findIndex((c) => !c.done);
-            setActiveIndex(firstIncomplete === -1 ? 0 : firstIncomplete);
-            setLoading(false);
-            return;
-          }
+        const lookupRef =
+          dayDoc.blocks.main?.resultRef ??
+          getDeterministicSubmissionId(
+            dayDoc.attempt,
+            dayDoc.programDay,
+            todayKey,
+            'ibex_final_prep'
+          );
+        const sub = await getSubmission(scope, lookupRef);
+        if (active && sub?.ibexPrepState?.cards?.length) {
+          setSubmissionId(lookupRef);
+          setCards(sub.ibexPrepState.cards);
+          const firstIncomplete = sub.ibexPrepState.cards.findIndex((c) => !c.done);
+          setActiveIndex(firstIncomplete === -1 ? 0 : firstIncomplete);
+          setLoading(false);
+          return;
         }
 
         const stories = await getStories(scope);
@@ -136,6 +142,7 @@ export function IbexFinalPrepScreen({
   const currentCard = cards[activeIndex] ?? null;
 
   const handleDraftChange = (val: string) => {
+    setWritingFromMemory(true);
     setCards((prev) =>
       prev.map((c, idx) => (idx === activeIndex ? { ...c, keyPoint: val } : c))
     );

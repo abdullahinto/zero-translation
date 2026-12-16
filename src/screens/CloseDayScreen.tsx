@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, ChevronDown, ChevronRight } from 'lucide-react';
 import {
   getDailyMetric,
@@ -50,6 +50,8 @@ export const CloseDayScreen: React.FC<CloseDayScreenProps> = ({
 
   // Track which error items he has opened/reviewed
   const [openedErrorKeys, setOpenedErrorKeys] = useState<Set<string>>(new Set());
+  const [submittingClose, setSubmittingClose] = useState(false);
+  const closingRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,7 +86,10 @@ export const CloseDayScreen: React.FC<CloseDayScreenProps> = ({
     };
   }, [scope, todayKey, dayDoc.attempt, dayDoc.programDay]);
 
-  const latestMainSubmission = todaySubmissions[0] ?? null;
+  const latestMainSubmission =
+    todaySubmissions.find((s) => !['flow', 'gym', 'vocab'].includes(s.kind)) ??
+    todaySubmissions[0] ??
+    null;
 
   const todayScore =
     todayMetric?.mainTaskScore ??
@@ -149,11 +154,18 @@ export const CloseDayScreen: React.FC<CloseDayScreenProps> = ({
   const tomorrowMainTask = getMainTaskTypeForDay(tomorrowProgramDay);
 
   const handleConfirmClose = async () => {
-    if (!allErrorsReviewed || closing) return;
-    await upsertDailyMetric(scope, todayKey, {
-      completedProgramDay: dayDoc.programDay,
-    });
-    await onCloseDay();
+    if (!allErrorsReviewed || closing || submittingClose || closingRef.current) return;
+    closingRef.current = true;
+    setSubmittingClose(true);
+    try {
+      await upsertDailyMetric(scope, todayKey, {
+        completedProgramDay: dayDoc.programDay,
+      });
+      await onCloseDay();
+    } finally {
+      closingRef.current = false;
+      setSubmittingClose(false);
+    }
   };
 
   return (
@@ -464,12 +476,12 @@ export const CloseDayScreen: React.FC<CloseDayScreenProps> = ({
               <div className="rounded-lg border border-slate-800 bg-[#111824] p-6 space-y-3">
                 <button
                   type="button"
-                  disabled={!allErrorsReviewed || closing}
+                  disabled={!allErrorsReviewed || closing || submittingClose}
                   onClick={() => void handleConfirmClose()}
                   className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-md bg-amber-500 px-5 py-3 text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   <Check className="h-4 w-4 shrink-0" />
-                  <span>{closing ? 'Closing day...' : 'Close the day'}</span>
+                  <span>{closing || submittingClose ? 'Closing day...' : 'Close the day'}</span>
                 </button>
 
                 {!allErrorsReviewed && (

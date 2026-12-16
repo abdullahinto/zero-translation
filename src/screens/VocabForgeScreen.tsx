@@ -181,6 +181,11 @@ export const VocabForgeScreen: React.FC<VocabForgeScreenProps> = ({
       .length;
   }, [vocabState, sentences]);
 
+  const allSentencesFilled = Boolean(
+    vocabState &&
+      (vocabState.items.length === 0 || writtenCount === vocabState.items.length)
+  );
+
   const passedCount = useMemo(() => {
     if (!vocabState || !vocabState.checked) return 0;
     return vocabState.items.filter((i) => {
@@ -190,10 +195,24 @@ export const VocabForgeScreen: React.FC<VocabForgeScreenProps> = ({
   }, [vocabState]);
 
   // Check ALL sentences in ONE Gemini call (VOCAB_CHECK)
-  const handleCheckAll = useCallback(async () => {
+  const handleCheckAll = useCallback(async (autoOnExpire: boolean = false) => {
     if (!submission?.id || !vocabState || vocabState.checked || checkingRef.current) {
       return;
     }
+
+    // D3 / I1: Block manual blank submissions; only timer expiry may submit incomplete answers
+    if (!autoOnExpire) {
+      const missingCount = vocabState.items.filter(
+        (i) => !(sentences[i.vocabId] ?? '').trim()
+      ).length;
+      if (missingCount > 0) {
+        setAiError(
+          `Write a sentence for every phrase before checking (${missingCount} still blank).`
+        );
+        return;
+      }
+    }
+
     checkingRef.current = true;
     setChecking(true);
     setAiError(null);
@@ -295,7 +314,7 @@ export const VocabForgeScreen: React.FC<VocabForgeScreenProps> = ({
   const handleTimerExpire = useCallback(() => {
     if (!submission || !vocabState || vocabState.checked) return;
     setTimeExpired(true);
-    void handleCheckAll();
+    void handleCheckAll(true);
   }, [submission, vocabState, handleCheckAll]);
 
   const timer = usePersistentTimer({
@@ -402,17 +421,20 @@ export const VocabForgeScreen: React.FC<VocabForgeScreenProps> = ({
             <AlertTriangle className="h-4 w-4 shrink-0 text-red-400 mt-0.5" />
             <span>{aiError}</span>
           </div>
-          {submission && vocabState && !vocabState.checked && (
-            <button
-              type="button"
-              onClick={() => void handleCheckAll()}
-              disabled={checking}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-red-400/40 bg-red-500/15 px-3.5 text-xs font-semibold text-red-100 hover:bg-red-500/25 whitespace-nowrap"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Retry check</span>
-            </button>
-          )}
+          {submission &&
+            vocabState &&
+            !vocabState.checked &&
+            (allSentencesFilled || timeExpired || timer.isExpired) && (
+              <button
+                type="button"
+                onClick={() => void handleCheckAll(timeExpired || timer.isExpired)}
+                disabled={checking}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-red-400/40 bg-red-500/15 px-3.5 text-xs font-semibold text-red-100 hover:bg-red-500/25 whitespace-nowrap"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Retry check</span>
+              </button>
+            )}
         </div>
       )}
 
@@ -611,7 +633,12 @@ export const VocabForgeScreen: React.FC<VocabForgeScreenProps> = ({
                         onChange={(val) =>
                           setSentences((prev) => ({ ...prev, [item.vocabId]: val }))
                         }
-                        readOnly={vocabState.checked || checking}
+                        readOnly={
+                          vocabState.checked ||
+                          checking ||
+                          timeExpired ||
+                          timer.isExpired
+                        }
                         minRows={2}
                         placeholder="Write your own sentence in a different context (paste blocked)..."
                         ariaLabel={`Sentence using ${item.phrase}`}
@@ -675,18 +702,32 @@ export const VocabForgeScreen: React.FC<VocabForgeScreenProps> = ({
               {!vocabState.checked ? (
                 <>
                   <span className="text-xs text-slate-400">
-                    All {vocabState.items.length} sentences are checked together in 1 Gemini call.
+                    {timeExpired || timer.isExpired
+                      ? 'Time is up. Editors locked — submit your written sentences for grading.'
+                      : !allSentencesFilled
+                        ? `Write all ${vocabState.items.length} sentences before checking (${writtenCount}/${vocabState.items.length} done).`
+                        : `All ${vocabState.items.length} sentences are checked together in 1 Gemini call.`}
                   </span>
                   <button
                     type="button"
-                    disabled={checking}
-                    onClick={() => void handleCheckAll()}
+                    disabled={
+                      checking ||
+                      (!allSentencesFilled && !timeExpired && !timer.isExpired)
+                    }
+                    onClick={() => void handleCheckAll(timeExpired || timer.isExpired)}
                     className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-amber-500 px-6 py-3 text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-400 disabled:opacity-60 whitespace-nowrap"
                   >
                     {checking ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
                         <span>Checking all sentences...</span>
+                      </>
+                    ) : timeExpired || timer.isExpired ? (
+                      <>
+                        <Check className="h-4 w-4" />
+                        <span>
+                          {aiError ? 'Retry Check All Sentences' : 'Submit Sentences'}
+                        </span>
                       </>
                     ) : (
                       <>

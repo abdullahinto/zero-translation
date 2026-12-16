@@ -237,8 +237,45 @@ export function selectVocabForgeSessionItems(
   ];
 }
 
+export const VOCAB_COPY_JACCARD_THRESHOLD = 0.7;
+
+function tokenizeForJaccard(text: string): Set<string> {
+  const tokens = text.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+  return new Set(tokens);
+}
+
 /**
- * Checks ALL Vocab Forge sentences in ONE Gemini call (VOCAB_CHECK).
+ * Computes word-set Jaccard similarity (|A ∩ B| / |A ∪ B|) between two sentences.
+ */
+export function computeWordJaccardSimilarity(a: string, b: string): number {
+  const setA = tokenizeForJaccard(a);
+  const setB = tokenizeForJaccard(b);
+  if (setA.size === 0 || setB.size === 0) return 0;
+
+  let intersection = 0;
+  for (const tok of setA) {
+    if (setB.has(tok)) intersection += 1;
+  }
+  const union = setA.size + setB.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+/**
+ * Local anti-copy guard (D6): returns true if learnerSentence shares >70% word Jaccard
+ * similarity with the book example sentence.
+ */
+export function isCopiedFromExample(
+  learnerSentence: string,
+  bookExample: string,
+  threshold: number = VOCAB_COPY_JACCARD_THRESHOLD
+): boolean {
+  if (!learnerSentence.trim() || !bookExample.trim()) return false;
+  return computeWordJaccardSimilarity(learnerSentence, bookExample) > threshold;
+}
+
+/**
+ * Checks ALL Vocab Forge sentences in ONE Gemini call (VOCAB_CHECK),
+ * then enforces a deterministic local Jaccard >70% copy check against the book example.
  */
 export async function checkVocabSentences(
   items: VocabForgeItemEntry[],
@@ -280,6 +317,19 @@ export async function checkVocabSentences(
         betterSentence: found?.betterSentence || item.example,
       };
     }
+
+    const copiedLocally = isCopiedFromExample(sentence, item.example);
+    if (copiedLocally) {
+      return {
+        vocabId: item.vocabId,
+        correctUsage: false,
+        natural: false,
+        copiedExample: true,
+        note: 'Too close to the book example (>70% word overlap). Write your own original sentence.',
+        betterSentence: found?.betterSentence || item.example,
+      };
+    }
+
     if (found) return found;
     return {
       vocabId: item.vocabId,

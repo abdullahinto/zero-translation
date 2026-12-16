@@ -5,7 +5,7 @@ import {
   GeminiConfigError,
   RateLimitError,
 } from '../ai/gemini';
-import { countWords, StrictEditor } from '../components/StrictEditor';
+import { countWords, StrictEditor, StrictInput } from '../components/StrictEditor';
 import { DiagnosisView } from '../components/main/DiagnosisView';
 import { NativeComparisonView } from '../components/main/NativeComparisonView';
 import { RewriteView } from '../components/main/RewriteView';
@@ -13,6 +13,7 @@ import { TaskScenarioCard } from '../components/main/TaskScenarioCard';
 import {
   addErrorLogsBatch,
   attachBlockSession,
+  getDeterministicSubmissionId,
   getSubmission,
   recordVocabUse,
   saveStoryDraftAndFinal,
@@ -125,7 +126,6 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
   completingBlock,
 }) => {
   const mainTaskType = dayDoc.mainTaskType;
-  const taskIsBuilt = isMainTaskTypeBuilt(mainTaskType);
 
   const sprintWeek = getSprintWeekForDay(dayDoc.programDay);
   const focusErrorIds = useMemo(() => {
@@ -145,7 +145,6 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
   // Writing step local state (synced to Firestore & localStorage)
   const [draftText, setDraftText] = useState('');
   const [essayTitle, setEssayTitle] = useState('');
-  const [titleToast, setTitleToast] = useState<string | null>(null);
   const [toneTexts, setToneTexts] = useState<string[]>(['', '', '']);
   const [writeValidationMsg, setWriteValidationMsg] = useState<string | null>(null);
   const [startingWrite, setStartingWrite] = useState(false);
@@ -165,73 +164,125 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
   const draftSaveTimeoutRef = useRef<number | null>(null);
 
   const loadOrCreateScenario = useCallback(async () => {
-    if (!taskIsBuilt) {
-      setInitializing(false);
-      return;
-    }
-
     setInitializing(true);
     setInitError(null);
     try {
-      const existingRef = dayDoc.blocks.main?.resultRef;
-      if (existingRef) {
-        const loaded = await getSubmission(scope, existingRef);
-        if (loaded) {
-          const loadedScenario = loaded.prompt as TaskPromptScenario;
-          setScenario(loadedScenario);
-          setSubmission(loaded);
+      // I1: Check both attached block resultRef AND the deterministic submission ID
+      // so a pre-start generated prompt is always restored instead of rerolled.
+      const deterministicRef = getDeterministicSubmissionId(
+        dayDoc.attempt,
+        dayDoc.programDay,
+        todayKey,
+        mainTaskType
+      );
+      const lookupRef = dayDoc.blocks.main?.resultRef ?? deterministicRef;
+      const loaded = await getSubmission(scope, lookupRef);
 
-          // Restore local draft backup if user refreshed mid-typing
-          let restoredText = loaded.text ?? '';
-          let restoredTitle = loaded.essayTitle ?? '';
-          let restoredToneTexts = loaded.toneTexts ?? ['', '', ''];
-          try {
-            const rawLocal = localStorage.getItem(getDraftStorageKey(existingRef));
-            if (rawLocal) {
-              const parsed = JSON.parse(rawLocal) as {
-                text?: string;
-                essayTitle?: string;
-                toneTexts?: string[];
-              };
-              if (loaded.phase === 'writing') {
-                if (typeof parsed.text === 'string' && parsed.text.length > restoredText.length) {
-                  restoredText = parsed.text;
-                }
-                if (typeof parsed.essayTitle === 'string' && parsed.essayTitle.length > restoredTitle.length) {
-                  restoredTitle = parsed.essayTitle;
-                }
-                if (Array.isArray(parsed.toneTexts)) {
-                  restoredToneTexts = [0, 1, 2].map((i) => {
-                    const localVal = parsed.toneTexts?.[i] ?? '';
-                    const remoteVal = restoredToneTexts[i] ?? '';
-                    return localVal.length > remoteVal.length ? localVal : remoteVal;
-                  });
-                }
-              }
-            }
-          } catch {
-            // ignore local draft parse error
-          }
+      if (loaded) {
+        const loadedScenario = loaded.prompt as TaskPromptScenario;
+        setScenario(loadedScenario);
 
-          setDraftText(restoredText);
-          setEssayTitle(restoredTitle);
-          setToneTexts(restoredToneTexts);
-          if (loaded.diagnosis) {
-            setSavedErrorsCount(loaded.diagnosis.errors.length);
-          }
+        // Pre-start cached scenario: show Brief screen without starting the timer
+        if (loaded.phase === 'prompt') {
+          setSubmission(null);
+          setDraftText('');
+          setEssayTitle('');
+          setToneTexts(['', '', '']);
           setInitializing(false);
           return;
         }
+
+        setSubmission(loaded);
+
+        // Restore local draft backup if user refreshed mid-typing
+        let restoredText = loaded.text ?? '';
+        let restoredTitle = loaded.essayTitle ?? '';
+        let restoredToneTexts = loaded.toneTexts ?? ['', '', ''];
+        try {
+          const rawLocal = localStorage.getItem(getDraftStorageKey(lookupRef));
+          if (rawLocal) {
+            const parsed = JSON.parse(rawLocal) as {
+              text?: string;
+              essayTitle?: string;
+              toneTexts?: string[];
+            };
+            if (loaded.phase === 'writing') {
+              if (typeof parsed.text === 'string' && parsed.text.length > restoredText.length) {
+                restoredText = parsed.text;
+              }
+              if (
+                typeof parsed.essayTitle === 'string' &&
+                parsed.essayTitle.length > restoredTitle.length
+              ) {
+                restoredTitle = parsed.essayTitle;
+              }
+              if (Array.isArray(parsed.toneTexts)) {
+                restoredToneTexts = [0, 1, 2].map((i) => {
+                  const localVal = parsed.toneTexts?.[i] ?? '';
+                  const remoteVal = restoredToneTexts[i] ?? '';
+                  return localVal.length > remoteVal.length ? localVal : remoteVal;
+                });
+              }
+            }
+          }
+        } catch {
+          // ignore local draft parse error
+        }
+
+        setDraftText(restoredText);
+        setEssayTitle(restoredTitle);
+        setToneTexts(restoredToneTexts);
+        if (loaded.diagnosis) {
+          setSavedErrorsCount(loaded.diagnosis.errors.length);
+        }
+        setInitializing(false);
+        return;
       }
 
+      // First time opening this day's Main Task: generate once and persist immediately
+      if (!isMainTaskTypeBuilt(mainTaskType)) {
+        throw new Error(`Unsupported main task type: ${mainTaskType}`);
+      }
       const freshScenario = await prepareMainTaskScenario(scope, mainTaskType);
+      const promptDraft: Omit<SubmissionDoc, 'id'> = {
+        kind: freshScenario.kind,
+        programDay: dayDoc.programDay,
+        attempt: dayDoc.attempt,
+        dayKey: todayKey,
+        phase: 'prompt',
+        prompt: freshScenario,
+        text: '',
+        essayTitle: '',
+        startedAt: 0,
+        submittedAt: null,
+        timeLimitSec: freshScenario.timeLimitSec,
+        wordCount: 0,
+        wpm: 0,
+        diagnosis: null,
+        rewriteStartedAt: null,
+        rewriteStates: [],
+        rewrite: null,
+        nativeVersion: null,
+        score: null,
+        errorsPer100Words: null,
+        savedToLogs: false,
+      };
+      await saveSubmission(scope, promptDraft);
       setScenario(freshScenario);
+      setSubmission(null);
     } catch (err) {
       setInitError(formatAiError(err));
     } finally {
       setInitializing(false);
     }
-  }, [scope, dayDoc.blocks.main?.resultRef, mainTaskType, taskIsBuilt]);
+  }, [
+    scope,
+    dayDoc.attempt,
+    dayDoc.programDay,
+    dayDoc.blocks.main?.resultRef,
+    todayKey,
+    mainTaskType,
+  ]);
 
   useEffect(() => {
     void loadOrCreateScenario();
@@ -560,7 +611,11 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
         setSavedErrorsCount(errorEntries.length);
 
         // 2. Detect natural vocab items used (prompted = false) & record lazily
-        const usedVocab = detectUsedVocabItems(sub.text, sub.diagnosis.sentences);
+        const usedVocab = detectUsedVocabItems(
+          sub.text,
+          sub.diagnosis.sentences,
+          sub.diagnosis.errors
+        );
         for (const item of usedVocab) {
           await recordVocabUse(
             scope,
@@ -798,51 +853,6 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
     }
   }, [submission, scenario, savingLogs, persistStep5Logs]);
 
-  // ============================================================================
-  // Unbuilt main task types (cx_chat, ibex_final_prep, weekly_mock, full_retest)
-  // ============================================================================
-  if (!taskIsBuilt) {
-    return (
-      <div className="mx-auto w-full max-w-3xl space-y-4">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex min-h-[44px] items-center gap-2 text-sm text-slate-400 hover:text-slate-100 whitespace-nowrap"
-        >
-          <ArrowLeft className="h-4 w-4 shrink-0" />
-          <span>Back to Today</span>
-        </button>
-
-        <div className="rounded-lg border border-slate-800 bg-[#111824] p-6 sm:p-8 space-y-4">
-          <div className="flex items-center gap-2 text-xs font-mono text-slate-400">
-            <span>Day {dayDoc.programDay}</span>
-            <span aria-hidden="true">·</span>
-            <span>Main Task</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-slate-500">Not built yet</span>
-          </div>
-          <h1 className="text-2xl font-semibold text-slate-100">
-            {MAIN_TASK_LABELS[mainTaskType] ?? mainTaskType}
-          </h1>
-          <p className="text-sm leading-relaxed text-slate-400">
-            This main task module is not built yet and will be added in a later phase. You can
-            mark it skipped for now to continue through the rest of today&apos;s blocks.
-          </p>
-          <div className="pt-2">
-            <button
-              type="button"
-              disabled={completingBlock}
-              onClick={() => void onCompleteMainBlock(null)}
-              className="min-h-[44px] rounded-md bg-amber-500 px-5 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50 whitespace-nowrap"
-            >
-              {completingBlock ? 'Saving...' : 'Mark done & continue'}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   // Determine current step index for quiet progress bar
   const currentStepIdx = !submission
     ? 0
@@ -1058,7 +1068,7 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
               </div>
             </div>
 
-            {/* Essay Title Input (required for essays, paste disabled) */}
+            {/* Essay Title Input (required for essays, strict anti-paste / >15-char guard) */}
             {scenario.kind === 'essay' && (
               <div>
                 <label
@@ -1067,32 +1077,15 @@ export const MainTaskScreen: React.FC<MainTaskScreenProps> = ({
                 >
                   Essay Title (required)
                 </label>
-                <input
+                <StrictInput
                   id="essay-title-input"
-                  type="text"
                   value={essayTitle}
+                  onChange={setEssayTitle}
                   readOnly={writeTimer.isExpired}
-                  onChange={(e) => setEssayTitle(e.target.value)}
-                  onPaste={(e) => {
-                    e.preventDefault();
-                    setTitleToast('Paste is disabled. Write it yourself.');
-                    window.setTimeout(() => setTitleToast(null), 2400);
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setTitleToast('Paste is disabled. Write it yourself.');
-                    window.setTimeout(() => setTitleToast(null), 2400);
-                  }}
-                  spellCheck={false}
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  autoComplete="off"
                   placeholder="Write a clear, direct title for your argument..."
-                  className="mt-1.5 min-h-[44px] w-full rounded-md border border-slate-800 bg-[#0D131F] px-3.5 py-2 text-sm font-medium text-slate-100 placeholder:text-slate-600 focus:border-amber-500/70 focus:outline-none"
+                  ariaLabel="Essay Title"
+                  className="mt-1.5"
                 />
-                {titleToast && (
-                  <p className="mt-1 text-xs text-red-400">{titleToast}</p>
-                )}
               </div>
             )}
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -11,6 +11,9 @@ import { GeminiConfigError, RateLimitError } from '../ai/gemini';
 import {
   addErrorLogsBatch,
   addSpeakingLog,
+  attachBlockSession,
+  getDeterministicSpeakingLogId,
+  getSpeakingLog,
   recordVocabUse,
   upsertDailyMetric,
   type RepoScope,
@@ -41,6 +44,7 @@ interface SpeakingImportScreenProps {
   scope: RepoScope;
   dayDoc: ProgramDayDoc;
   todayKey: string;
+  onDayDocUpdated: (nextDayDoc: ProgramDayDoc) => void;
   onBack: () => void;
   onCompleteSpeakingBlock: (speakingLogId: string | null) => Promise<void>;
   completingBlock: boolean;
@@ -60,10 +64,12 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
   scope,
   dayDoc,
   todayKey,
+  onDayDocUpdated,
   onBack,
   onCompleteSpeakingBlock,
   completingBlock,
 }) => {
+  const [initializing, setInitializing] = useState(true);
   const [tool, setTool] = useState<SpeakingTool>('ChatGPT voice');
   const [partner, setPartner] = useState<'ai' | 'human'>('ai');
   const [minutesStr, setMinutesStr] = useState('30');
@@ -77,9 +83,66 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
   const [savedLogId, setSavedLogId] = useState<string | null>(null);
   const [detectedVocabPhrases, setDetectedVocabPhrases] = useState<string[]>([]);
 
-  const wordCount = useMemo(() => countTranscriptWords(transcript), [transcript]);
+  // Resume already-extracted speaking log for this program day so refresh/Back never duplicates logs or metrics
+  useEffect(() => {
+    let cancelled = false;
+    const boot = async () => {
+      setInitializing(true);
+      try {
+        const lookupId =
+          dayDoc.blocks.speaking_import?.resultRef ??
+          getDeterministicSpeakingLogId(dayDoc.programDay, todayKey);
+        const existing = await getSpeakingLog(scope, lookupId);
+        if (!cancelled && existing) {
+          const matchedTool = SPEAKING_TOOLS.includes(existing.tool as SpeakingTool)
+            ? (existing.tool as SpeakingTool)
+            : 'other';
+          setTool(matchedTool);
+          setPartner(existing.partner);
+          setMinutesStr(String(existing.minutes));
+          setTranscript(existing.transcript ?? '');
+          setTutorFeedback(existing.tutorFeedback ?? '');
+          setSavedLogId(existing.id ?? lookupId);
+          setDetectedVocabPhrases(existing.detectedVocabPhrases ?? []);
+          setExtractResult({
+            needsSpeakerLabels: false,
+            errors: existing.extractedErrors ?? [],
+            fillerCount: existing.fillerCount ?? 0,
+            fillersPerMinute: existing.fillersPerMinute ?? 0,
+            topPatterns: existing.topPatterns ?? [],
+            drillSentences: existing.drillSentences ?? [],
+          });
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setFormError(
+            err instanceof Error ? err.message : 'Unable to load saved speaking log.'
+          );
+        }
+      } finally {
+        if (!cancelled) setInitializing(false);
+      }
+    };
+
+    void boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [scope, dayDoc.programDay, dayDoc.blocks.speaking_import?.resultRef, todayKey]);
+
+  const totalWordCount = useMemo(() => countTranscriptWords(transcript), [transcript]);
+  const hasLearnerLabels = useMemo(() => hasSpeakerLabels(transcript), [transcript]);
+  const learnerSpokenText = useMemo(
+    () => extractLearnerSpokenText(transcript),
+    [transcript]
+  );
+  const learnerWordCount = useMemo(
+    () => countTranscriptWords(learnerSpokenText),
+    [learnerSpokenText]
+  );
   const minutesVal = Math.max(0, parseInt(minutesStr, 10) || 0);
-  const meetsWordRule = wordCount >= SPEAKING_MIN_WORDS;
+  const validMinutes = minutesVal >= 1 && minutesVal <= 360;
+  const meetsWordRule = hasLearnerLabels && learnerWordCount >= SPEAKING_MIN_WORDS;
 
   const baselineFillers = seed.baseline.chatgptExam.metrics.fillersPerMinute;
   const targetFillers = seed.baseline.day30Targets.fillersPerMinute;
@@ -98,23 +161,24 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
   };
 
   const handleExtractAndSave = async () => {
+    if (extracting || savedLogId) return;
     setFormError(null);
     setLabelWarning(false);
 
-    if (!meetsWordRule) {
+    if (!hasLearnerLabels) {
+      setLabelWarning(true);
+      return;
+    }
+
+    if (learnerWordCount < SPEAKING_MIN_WORDS) {
       setFormError(
-        `Transcript must be at least ${SPEAKING_MIN_WORDS} words (currently ${wordCount}).`
+        `Your spoken lines ("Me:") must total at least ${SPEAKING_MIN_WORDS} words (currently ${learnerWordCount} of your words).`
       );
       return;
     }
 
-    if (minutesVal <= 0) {
-      setFormError('Enter your total speaking minutes today (at least 1 minute).');
-      return;
-    }
-
-    if (!hasSpeakerLabels(transcript)) {
-      setLabelWarning(true);
+    if (!validMinutes) {
+      setFormError('Enter your total speaking minutes today (between 1 and 360 minutes).');
       return;
     }
 
@@ -136,6 +200,10 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
 
       const now = Date.now();
       const tomorrowMs = getDayKeyDueMs(todayKey, 1);
+      const deterministicLogId = getDeterministicSpeakingLogId(
+        dayDoc.programDay,
+        todayKey
+      );
 
       // Save extracted errors into errors/ with source "speaking" so they enter Error Gym Round 1 tomorrow
       const errorEntries = result.errors.map((err) => ({
@@ -145,7 +213,7 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
         corrected: err.corrected,
         explanation: err.explanation,
         source: 'speaking' as const,
-        submissionId: null,
+        submissionId: deterministicLogId,
         programDay: dayDoc.programDay,
         attempt: dayDoc.attempt,
         dayKey: todayKey,
@@ -158,28 +226,11 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
 
       const errorIds = await addErrorLogsBatch(scope, errorEntries);
 
-      // Save speaking log document to speakingLogs/
-      const logId = await addSpeakingLog(scope, {
-        dayKey: todayKey,
-        programDay: dayDoc.programDay,
-        minutes: minutesVal,
-        partner,
-        tool,
-        transcript: transcript.trim(),
-        tutorFeedback: tutorFeedback.trim() || undefined,
-        wordCount,
-        fillersPerMinute: result.fillersPerMinute,
-        topPatterns: result.topPatterns,
-        drillSentences: result.drillSentences,
-        extractedErrorIds: errorIds,
-        createdAt: now,
-      });
-
-      // Auto-detect unprompted vocab uses in learner's spoken lines
-      const learnerText = extractLearnerSpokenText(transcript);
+      // Auto-detect unprompted vocab uses strictly in learner's spoken lines (excluding word_choice/collocations errors)
       const usedVocab = detectUsedVocabItems(
-        learnerText,
-        splitSentencesFallback(learnerText)
+        learnerSpokenText,
+        splitSentencesFallback(learnerSpokenText),
+        result.errors
       );
       for (const item of usedVocab) {
         await recordVocabUse(
@@ -191,7 +242,44 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
           true
         );
       }
-      setDetectedVocabPhrases(usedVocab.map((u) => u.phrase));
+      const usedPhrases = usedVocab.map((u) => u.phrase);
+      setDetectedVocabPhrases(usedPhrases);
+
+      // Save speaking log document to speakingLogs/ (including extracted errors for refresh-safe resume)
+      const logId = await addSpeakingLog(
+        scope,
+        {
+          dayKey: todayKey,
+          programDay: dayDoc.programDay,
+          minutes: minutesVal,
+          partner,
+          tool,
+          transcript: transcript.trim(),
+          tutorFeedback: tutorFeedback.trim() || undefined,
+          wordCount: totalWordCount,
+          learnerWordCount,
+          fillerCount: result.fillerCount,
+          fillersPerMinute: result.fillersPerMinute,
+          topPatterns: result.topPatterns,
+          drillSentences: result.drillSentences,
+          extractedErrors: result.errors,
+          detectedVocabPhrases: usedPhrases,
+          extractedErrorIds: errorIds,
+          createdAt: now,
+        },
+        deterministicLogId
+      );
+
+      // Attach speaking log to dayDoc immediately so refresh/Back restores results without re-extracting
+      const updatedDay = await attachBlockSession(
+        scope,
+        dayDoc,
+        'speaking_import',
+        logId,
+        now,
+        todayKey
+      );
+      onDayDocUpdated(updatedDay);
 
       // Update metrics/{todayKey}: speakingMinutes, humanMinutes, aiMinutes, fillersPerMinute
       await upsertDailyMetric(scope, todayKey, {
@@ -210,6 +298,15 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
       setExtracting(false);
     }
   };
+
+  if (initializing) {
+    return (
+      <div className="space-y-6">
+        <div className="h-10 w-40 rounded-md bg-slate-800/60 animate-pulse" />
+        <div className="h-80 rounded-lg border border-slate-800 bg-[#111824]/60 animate-pulse" />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -239,16 +336,16 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
         </div>
       )}
 
-      {labelWarning && (
+      {(labelWarning || (!extractResult && totalWordCount > 0 && !hasLearnerLabels)) && (
         <div
           role="alert"
           className="rounded-lg border border-amber-500/45 bg-amber-950/25 p-4 text-xs text-amber-200 space-y-1.5"
         >
           <p className="font-semibold text-amber-300">
-            Speaker labels not detected — mark your lines with &ldquo;Me:&rdquo; first.
+            Your speaker labels (&ldquo;Me:&rdquo;) not detected — mark your lines first.
           </p>
           <p className="text-slate-300">
-            So we only log YOUR spoken mistakes (not the AI or partner&apos;s lines), prefix your turns with{' '}
+            So we only count YOUR spoken words and log YOUR mistakes (not the AI or partner&apos;s lines), prefix your turns with{' '}
             <code className="font-mono text-amber-300">Me:</code> (for example:{' '}
             <code className="font-mono text-slate-200">Me: I have been working from two years...</code>).
           </p>
@@ -359,7 +456,8 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
                   meetsWordRule ? 'text-emerald-400' : 'text-red-400'
                 }`}
               >
-                {wordCount} / {SPEAKING_MIN_WORDS} words min
+                {learnerWordCount} / {SPEAKING_MIN_WORDS} your words min
+                {totalWordCount > learnerWordCount ? ` (${totalWordCount} total)` : ''}
               </span>
             </div>
             <textarea
@@ -395,14 +493,16 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-800 pt-5">
             <span className="text-xs text-slate-400">
-              {meetsWordRule
-                ? 'Ready — 1 Gemini call extracts only your spoken errors into Error Gym.'
-                : `Paste at least ${SPEAKING_MIN_WORDS - wordCount} more words to unlock extraction.`}
+              {!hasLearnerLabels
+                ? 'Prefix your spoken turns with "Me:" so only your words are counted.'
+                : meetsWordRule
+                  ? 'Ready — 1 Gemini call extracts only your spoken errors into Error Gym.'
+                  : `Add at least ${SPEAKING_MIN_WORDS - learnerWordCount} more of your own spoken words to unlock extraction.`}
             </span>
 
             <button
               type="button"
-              disabled={!meetsWordRule || minutesVal <= 0 || extracting}
+              disabled={!meetsWordRule || !validMinutes || extracting}
               onClick={() => void handleExtractAndSave()}
               className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-amber-500 px-6 py-3 text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed whitespace-nowrap"
             >
@@ -434,7 +534,7 @@ export const SpeakingImportScreen: React.FC<SpeakingImportScreenProps> = ({
                 </h1>
               </div>
               <span className="font-mono text-xs text-slate-400 tabular-nums">
-                {wordCount} words · Queued for tomorrow&apos;s Error Gym
+                {learnerWordCount > 0 ? learnerWordCount : totalWordCount} words · Queued for tomorrow&apos;s Error Gym
               </span>
             </div>
 

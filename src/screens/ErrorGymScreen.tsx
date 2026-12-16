@@ -193,6 +193,17 @@ export const ErrorGymScreen: React.FC<ErrorGymScreenProps> = ({
     gymState && gymState.checkedRounds.includes(gymState.currentRound)
   );
 
+  const answeredCurrentRoundCount = useMemo(
+    () =>
+      currentRoundItems.filter((item) => (answers[item.itemId] ?? '').trim().length > 0)
+        .length,
+    [currentRoundItems, answers]
+  );
+
+  const allCurrentRoundAnswered =
+    currentRoundItems.length === 0 ||
+    answeredCurrentRoundCount === currentRoundItems.length;
+
   // Running score across all checked items
   const runningScore = useMemo(() => {
     if (!gymState) return { correct: 0, total: 0 };
@@ -322,6 +333,19 @@ export const ErrorGymScreen: React.FC<ErrorGymScreenProps> = ({
           await persistGymState(submission.id, nextState);
         }
         return;
+      }
+
+      // D3 / I1: Block manual blank submissions; only timer expiry may submit incomplete answers
+      if (!autoOnExpire) {
+        const missingCount = items.filter(
+          (i) => !(answers[i.itemId] ?? '').trim()
+        ).length;
+        if (missingCount > 0) {
+          setAiError(
+            `Complete all ${items.length} items before checking (${missingCount} still blank).`
+          );
+          return;
+        }
       }
 
       checkingRef.current = true;
@@ -569,20 +593,25 @@ export const ErrorGymScreen: React.FC<ErrorGymScreenProps> = ({
             <AlertTriangle className="h-4 w-4 shrink-0 text-red-400 mt-0.5" />
             <span>{aiError}</span>
           </div>
-          {gymState && gymState.currentRound < 4 && (
-            <button
-              type="button"
-              onClick={() =>
-                isCurrentRoundChecked
-                  ? void handleAdvanceRound()
-                  : void handleCheckCurrentRound(false)
-              }
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-red-400/40 bg-red-500/15 px-3.5 text-xs font-semibold text-red-100 hover:bg-red-500/25 whitespace-nowrap"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Retry</span>
-            </button>
-          )}
+          {gymState &&
+            gymState.currentRound < 4 &&
+            (isCurrentRoundChecked ||
+              allCurrentRoundAnswered ||
+              timeExpired ||
+              timer.isExpired) && (
+              <button
+                type="button"
+                onClick={() =>
+                  isCurrentRoundChecked
+                    ? void handleAdvanceRound()
+                    : void handleCheckCurrentRound(timeExpired || timer.isExpired)
+                }
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-red-400/40 bg-red-500/15 px-3.5 text-xs font-semibold text-red-100 hover:bg-red-500/25 whitespace-nowrap"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Retry</span>
+              </button>
+            )}
         </div>
       )}
 
@@ -792,7 +821,12 @@ export const ErrorGymScreen: React.FC<ErrorGymScreenProps> = ({
                           onChange={(val) =>
                             setAnswers((prev) => ({ ...prev, [item.itemId]: val }))
                           }
-                          readOnly={isCurrentRoundChecked || checkingRound}
+                          readOnly={
+                            isCurrentRoundChecked ||
+                            checkingRound ||
+                            timeExpired ||
+                            timer.isExpired
+                          }
                           minRows={2}
                           placeholder={
                             item.format === 'choose_explain'
@@ -841,20 +875,38 @@ export const ErrorGymScreen: React.FC<ErrorGymScreenProps> = ({
                   <span className="text-xs text-slate-400">
                     {isCurrentRoundChecked
                       ? 'Round checked in 1 batch Gemini call.'
-                      : 'All answers in this round are graded together in 1 Gemini call.'}
+                      : timeExpired || timer.isExpired
+                        ? 'Time is up. Editor locked — submit your written answers for grading.'
+                        : !allCurrentRoundAnswered
+                          ? `Answer all ${currentRoundItems.length} items to check (${answeredCurrentRoundCount}/${currentRoundItems.length} completed).`
+                          : 'All answers in this round are graded together in 1 Gemini call.'}
                   </span>
 
                   {!isCurrentRoundChecked ? (
                     <button
                       type="button"
-                      disabled={checkingRound}
-                      onClick={() => void handleCheckCurrentRound(false)}
+                      disabled={
+                        checkingRound ||
+                        (!allCurrentRoundAnswered && !timeExpired && !timer.isExpired)
+                      }
+                      onClick={() =>
+                        void handleCheckCurrentRound(timeExpired || timer.isExpired)
+                      }
                       className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-md bg-amber-500 px-6 py-3 text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-400 disabled:opacity-60 whitespace-nowrap"
                     >
                       {checkingRound ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
                           <span>Checking Round {gymState.currentRound}...</span>
+                        </>
+                      ) : timeExpired || timer.isExpired ? (
+                        <>
+                          <Check className="h-4 w-4" />
+                          <span>
+                            {aiError
+                              ? `Retry Submit Round ${gymState.currentRound}`
+                              : `Submit Round ${gymState.currentRound}`}
+                          </span>
                         </>
                       ) : (
                         <>

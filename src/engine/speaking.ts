@@ -29,18 +29,20 @@ export function countTranscriptWords(transcript: string): number {
 }
 
 /**
- * Detects whether the pasted transcript contains recognizable speaker labels
- * (e.g. "Me:", "User:", "ChatGPT:", "Gemini:", "Partner:").
+ * Detects whether the pasted transcript explicitly labels the learner's own turns
+ * (e.g. "Me:", "User:", "You:", "Abdullah:") so AI/partner speech is never counted
+ * or analyzed as the learner's English.
  */
 export function hasSpeakerLabels(transcript: string): boolean {
   const lines = transcript.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) return false;
-  return lines.some((line) => SPEAKER_LABEL_REGEX.test(line));
+  return lines.some((line) => USER_LINE_REGEX.test(line));
 }
 
 /**
- * Extracts only the learner's labeled lines (fallback: full transcript) for local
- * unprompted vocabulary detection.
+ * Extracts ONLY the learner's labeled lines (returns '' if no learner labels exist).
+ * Never falls back to AI/partner lines so word-count checks and unprompted vocab
+ * detection cannot be padded by the AI tutor's speech.
  */
 export function extractLearnerSpokenText(transcript: string): string {
   const lines = transcript.split(/\r?\n/);
@@ -68,7 +70,7 @@ export function extractLearnerSpokenText(transcript: string): string {
     }
   }
 
-  return userLines.length > 0 ? userLines.join(' ') : transcript;
+  return userLines.join(' ');
 }
 
 /**

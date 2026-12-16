@@ -15,11 +15,14 @@ import {
   getMilestoneForDay,
   getNextUnlockedBlockId,
   getPhaseForDay,
+  getSprintStartUtcMs,
   getSprintWeekForDay,
   getThemeForDay,
   isDoubleLoadActive,
+  isPreSprint,
   MAIN_TASK_LABELS,
   MILESTONE_LABELS,
+  SPRINT_START_DATE,
 } from '../engine/day';
 import {
   computeWeeklyHumanConversations,
@@ -53,6 +56,15 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
 }) => {
   const [weeklySpeaking, setWeeklySpeaking] =
     useState<WeeklyHumanConversationStats | null>(null);
+  const preSprint = isPreSprint(todayKey, scope.testMode);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!preSprint) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [preSprint]);
 
   useEffect(() => {
     let cancelled = false;
@@ -102,6 +114,88 @@ export const TodayScreen: React.FC<TodayScreenProps> = ({
   const completedDaysCount = requiredDays.filter((d) =>
     state.completedToday?.includes(d)
   ).length;
+
+  if (preSprint) {
+    const startUtcMs = getSprintStartUtcMs();
+    const diffSec = Math.max(0, Math.floor((startUtcMs - nowMs) / 1000));
+    const daysLeft = Math.floor(diffSec / 86400);
+    const hoursLeft = Math.floor((diffSec % 86400) / 3600);
+    const minsLeft = Math.floor((diffSec % 3600) / 60);
+    const secsLeft = diffSec % 60;
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const day1Blocks = getBlockSpecsForDay(1);
+
+    return (
+      <div className="space-y-6">
+        <section className="rounded-lg border border-amber-500/35 bg-[#111824] p-6 sm:p-8">
+          <p className="font-mono text-xs font-semibold uppercase tracking-wider text-amber-400">
+            PRE-SPRINT LOCK · STARTS {SPRINT_START_DATE} AT 05:00 PKT
+          </p>
+          <h1 className="mt-2 text-2xl sm:text-3xl font-semibold tracking-tight text-slate-100">
+            Day 1 unlocks in
+          </h1>
+
+          <div className="mt-6 grid grid-cols-4 gap-3 sm:gap-5 max-w-xl">
+            <div className="rounded-md border border-slate-800 bg-[#0A0F19] px-3 py-4 text-center">
+              <p className="font-mono text-3xl sm:text-4xl font-bold tabular-nums text-amber-400">
+                {pad2(daysLeft)}
+              </p>
+              <p className="mt-1 font-mono text-[11px] uppercase text-slate-400">Days</p>
+            </div>
+            <div className="rounded-md border border-slate-800 bg-[#0A0F19] px-3 py-4 text-center">
+              <p className="font-mono text-3xl sm:text-4xl font-bold tabular-nums text-slate-100">
+                {pad2(hoursLeft)}
+              </p>
+              <p className="mt-1 font-mono text-[11px] uppercase text-slate-400">Hours</p>
+            </div>
+            <div className="rounded-md border border-slate-800 bg-[#0A0F19] px-3 py-4 text-center">
+              <p className="font-mono text-3xl sm:text-4xl font-bold tabular-nums text-slate-100">
+                {pad2(minsLeft)}
+              </p>
+              <p className="mt-1 font-mono text-[11px] uppercase text-slate-400">Minutes</p>
+            </div>
+            <div className="rounded-md border border-slate-800 bg-[#0A0F19] px-3 py-4 text-center">
+              <p className="font-mono text-3xl sm:text-4xl font-bold tabular-nums text-slate-100">
+                {pad2(secsLeft)}
+              </p>
+              <p className="mt-1 font-mono text-[11px] uppercase text-slate-400">Seconds</p>
+            </div>
+          </div>
+
+          <p className="mt-6 text-sm leading-relaxed text-slate-300 max-w-2xl">
+            Training blocks are locked until{' '}
+            <span className="font-mono text-slate-100">
+              {formatDayKeyDisplay(SPRINT_START_DATE)} (05:00 PKT)
+            </span>
+            . No misses are counted before the sprint begins. Use{' '}
+            <span className="text-slate-100 font-medium">Settings → Test Mode</span> to practice
+            in the isolated sandbox, or run{' '}
+            <span className="text-slate-100 font-medium">Reset program (pre-sprint only)</span> in
+            Settings if you want to wipe prior test runs before Day 1.
+          </p>
+
+          <dl className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4 border-t border-slate-800 pt-5 text-xs">
+            <div>
+              <dt className="text-slate-400">Current Karachi day key</dt>
+              <dd className="mt-1 font-mono text-sm text-slate-200 tabular-nums">{todayKey}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-400">Sprint window</dt>
+              <dd className="mt-1 font-mono text-sm text-slate-200">
+                Dec 18, 2026 – Jan 16, 2027
+              </dd>
+            </div>
+            <div>
+              <dt className="text-slate-400">Day 1 schedule</dt>
+              <dd className="mt-1 font-mono text-sm text-slate-200">
+                {day1Blocks.length} blocks · {seed.profile.dailyWritingMinutes} min writing
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
