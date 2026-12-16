@@ -246,22 +246,163 @@ export interface ProgramDayDoc {
   completedDayKey: string | null;
 }
 
+export interface DiagnosedError {
+  original: string;
+  corrected: string;
+  type: ErrorTypeId;
+  explanation: string;
+  severity: 'major' | 'minor';
+  l1Transfer: boolean;
+  sentenceIndex: number;
+}
+
+export interface FrameworkCheckResult {
+  framework: string;
+  present: string[];
+  missing: string[];
+  note: string;
+}
+
+export interface ToneCheckResult {
+  fits: boolean;
+  note: string;
+}
+
+export interface UpgradeSuggestion {
+  plain: string;
+  better: string;
+}
+
+export interface DiagnosisResult {
+  score: number;
+  cefrEstimate: string;
+  wordCount: number;
+  errorsPer100Words: number;
+  errors: DiagnosedError[];
+  sentences: string[];
+  frameworkCheck: FrameworkCheckResult;
+  toneCheck: ToneCheckResult;
+  strengths: string[];
+  upgrades: UpgradeSuggestion[];
+  nativeVersion: string;
+}
+
+export interface RewriteNewError {
+  original: string;
+  corrected: string;
+  type: string;
+  explanation: string;
+}
+
+export interface RewriteCheckItemResult {
+  sentenceIndex: number;
+  fixed: boolean;
+  newErrors: RewriteNewError[];
+  note: string;
+}
+
+export interface RewriteCheckResult {
+  results: RewriteCheckItemResult[];
+}
+
+export type BuiltMainTaskType =
+  | 'story_star'
+  | 'email'
+  | 'cx_email'
+  | 'tone_lab'
+  | 'essay'
+  | 'interview_answer';
+
+export interface ToneVersionSpec {
+  id: 'casual' | 'professional' | 'empathetic';
+  label: string;
+  audience: string;
+  timeLimitSec: number;
+}
+
+export interface TaskPromptScenario {
+  kind: BuiltMainTaskType;
+  title: string;
+  instructions: string;
+  timeLimitSec: number;
+  targetWordsMin: number;
+  targetWordsMax: number;
+  frameworkId: string;
+  // story_star
+  storyId?: string;
+  storyFacts?: string[];
+  storyStar?: { S: string; T: string; A: string; R: string };
+  framingRule?: string;
+  // email
+  recipientName?: string;
+  relationship?: string;
+  situation?: string;
+  goal?: string;
+  // cx_email
+  customerName?: string;
+  customerTone?: 'angry' | 'confused' | 'polite';
+  customerSubject?: string;
+  customerEmail?: string;
+  issueCategory?: string;
+  // tone_lab
+  baseMessage?: string;
+  toneVersions?: ToneVersionSpec[];
+  // essay
+  essayTopic?: string;
+  essayDomain?: string;
+  requiresTitle?: boolean;
+  // interview_answer
+  interviewIndex?: number;
+  interviewQuestion?: string;
+}
+
+export type SubmissionPhase =
+  | 'writing'
+  | 'diagnosing'
+  | 'diagnosed'
+  | 'rewriting'
+  | 'native'
+  | 'completed';
+
+export interface RewriteSentenceState {
+  sentenceIndex: number;
+  originalSentence: string;
+  attemptsUsed: number; // 0, 1, or 2
+  draft: string;
+  fixed: boolean;
+  revealed: boolean;
+  lastNote: string | null;
+  lastNewErrors: RewriteNewError[];
+}
+
 export interface SubmissionDoc {
   id?: string;
   kind: string;
   programDay: number;
   attempt: number;
-  prompt: Record<string, unknown>;
+  dayKey?: string;
+  phase?: SubmissionPhase;
+  prompt: TaskPromptScenario | Record<string, unknown>;
   text: string;
+  essayTitle?: string;
+  // Tone lab sequential sub-timers (5 min each)
+  toneStepIndex?: number;
+  toneStartedAt?: (number | null)[];
+  toneTexts?: string[];
   startedAt: number;
-  submittedAt: number;
+  submittedAt: number | null;
   timeLimitSec: number;
   wordCount: number;
   wpm: number;
-  diagnosis: Record<string, unknown> | null;
-  rewrite: string | null;
+  diagnosis: DiagnosisResult | null;
+  rewriteStartedAt?: number | null;
+  rewriteStates?: RewriteSentenceState[];
+  rewrite: Record<number, string> | string | null;
   nativeVersion: string | null;
   score: number | null;
+  errorsPer100Words?: number | null;
+  savedToLogs?: boolean;
+  detectedVocabIds?: string[];
 }
 
 export interface ErrorLogDoc {
@@ -274,6 +415,7 @@ export interface ErrorLogDoc {
   submissionId: string | null;
   programDay: number;
   attempt?: number;
+  dayKey?: string;
   createdAt: number;
   status: 'open' | 'practicing' | 'resolved';
   correctDays: string[];
@@ -332,6 +474,10 @@ export interface DailyMetricDoc {
   programDaysCompleted: number[];
   wordsWritten?: number;
   errorsLogged?: number;
+  mainTaskScore?: number | null;
+  errorsPer100Words?: number | null;
+  mainTaskKind?: string | null;
+  mainTaskSubmissionId?: string | null;
   speakingMinutes?: number;
   writingMinutes?: number;
 }

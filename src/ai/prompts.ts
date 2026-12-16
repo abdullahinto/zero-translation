@@ -1,4 +1,9 @@
 import { Type, type Schema } from '@google/genai';
+import type {
+  DiagnosisResult,
+  ErrorTypeId,
+  RewriteCheckResult,
+} from '../data/types';
 
 export interface PromptSpec<T> {
   task: string;
@@ -14,6 +19,44 @@ export interface GeminiTestResult {
   errorType: string;
   note: string;
 }
+
+export interface GeneratedTaskScenario {
+  kind: 'email' | 'cx_email' | 'tone_lab' | 'essay';
+  title: string;
+  instructions: string;
+  // email fields
+  recipientName?: string;
+  relationship?: string;
+  situation?: string;
+  goal?: string;
+  // cx_email fields
+  customerName?: string;
+  customerTone?: 'angry' | 'confused' | 'polite';
+  customerSubject?: string;
+  customerEmail?: string;
+  issueCategory?: string;
+  // tone_lab fields
+  baseMessage?: string;
+  // essay fields
+  essayTopic?: string;
+  essayDomain?: string;
+}
+
+const WRITING_ERROR_TYPE_ENUM: ErrorTypeId[] = [
+  'articles',
+  'calques',
+  'prepositions',
+  'tense_aspect',
+  'word_choice',
+  'collocations',
+  'word_order',
+  'sv_agreement',
+  'mechanics',
+  'register_tone',
+  'self_undermining',
+];
+
+const ERROR_TYPE_SET = new Set<string>(WRITING_ERROR_TYPE_ENUM);
 
 export const PROMPTS = {
   testConnection: {
@@ -54,6 +97,304 @@ export const PROMPTS = {
       );
     },
   } satisfies PromptSpec<GeminiTestResult>,
+
+  diagnose: {
+    task: 'diagnose',
+    systemInstruction: `You are a strict, precise American English writing coach for an Urdu-speaking learner (receptive C1, productive B1+). Diagnose the learner's text exactly as written.
+
+Rules:
+- Flag ONLY real errors and clearly unnatural phrasing that an American native speaker would notice. Do not flag valid stylistic choices. Do not rewrite his ideas or add content.
+- Every error MUST quote the exact character-for-character substring from his text in "original" (verbatim spelling, capitalization, and punctuation so the app can underline it directly in the text). Give the corrected substring in "corrected", an error type strictly from this fixed list: articles, calques, prepositions, tense_aspect, word_choice, collocations, word_order, sv_agreement, mechanics, register_tone, self_undermining.
+- Keep "explanation" plain-English and 20 words or fewer. Set "severity" to "major" or "minor", and "l1Transfer" to true when driven by Urdu transfer (e.g. dropped articles, Urdu calques, for/since/from confusion, tense/aspect transfer).
+- Pay special attention to: missing or extra articles (a/an/the); Urdu word-for-word calques (e.g. "take a start", "from the past two years", "in this week", "speaking lie", "my today's work"); present perfect vs past simple; for/since/from with time; indirect question word order; and self-undermining statements that make him sound weaker than he is.
+- Split his text cleanly into an ordered array of exact sentences in "sentences", and set each error's "sentenceIndex" (0-based) to the sentence containing that exact "original" substring.
+- frameworkCheck: for the requested framework, list which parts are present and which are missing, plus a concise note.
+- toneCheck: does the tone fit the reader and situation? Provide fits (boolean) and a one-sentence note.
+- strengths: never praise without evidence. Max 2 strengths, each quoting a phrase from his text.
+- upgrades: max 3 plain-to-stronger phrase upgrades from his text, preferring natural phrases from his target vocabulary list when relevant.
+- nativeVersion: rewrite the SAME content, same length (±15%), same ideas, in clear, natural American professional English. Not fancier than needed.`,
+    temperature: 0.2,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        score: {
+          type: Type.NUMBER,
+          description: 'Overall writing quality score from 0 to 100.',
+        },
+        cefrEstimate: {
+          type: Type.STRING,
+          description: 'Estimated CEFR level of this writing sample, e.g. B1+, B2, B2+, C1.',
+        },
+        wordCount: {
+          type: Type.INTEGER,
+          description: 'Total word count of the submitted text.',
+        },
+        errorsPer100Words: {
+          type: Type.NUMBER,
+          description: 'Calculated error rate per 100 words, rounded to 1 decimal place.',
+        },
+        sentences: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'Ordered list of exact sentences extracted verbatim from the learner text.',
+        },
+        errors: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              original: {
+                type: Type.STRING,
+                description: 'Character-exact verbatim substring from the learner text.',
+              },
+              corrected: {
+                type: Type.STRING,
+                description: 'Natural American English replacement for the original substring.',
+              },
+              type: {
+                type: Type.STRING,
+                enum: WRITING_ERROR_TYPE_ENUM,
+                description: 'Error type ID from the fixed taxonomy.',
+              },
+              explanation: {
+                type: Type.STRING,
+                description: 'Plain-English explanation, 20 words or fewer.',
+              },
+              severity: {
+                type: Type.STRING,
+                enum: ['major', 'minor'],
+              },
+              l1Transfer: {
+                type: Type.BOOLEAN,
+                description: 'True if caused by Urdu L1 transfer.',
+              },
+              sentenceIndex: {
+                type: Type.INTEGER,
+                description: '0-based index into the sentences array.',
+              },
+            },
+            required: [
+              'original',
+              'corrected',
+              'type',
+              'explanation',
+              'severity',
+              'l1Transfer',
+              'sentenceIndex',
+            ],
+          },
+        },
+        frameworkCheck: {
+          type: Type.OBJECT,
+          properties: {
+            framework: { type: Type.STRING },
+            present: { type: Type.ARRAY, items: { type: Type.STRING } },
+            missing: { type: Type.ARRAY, items: { type: Type.STRING } },
+            note: { type: Type.STRING },
+          },
+          required: ['framework', 'present', 'missing', 'note'],
+        },
+        toneCheck: {
+          type: Type.OBJECT,
+          properties: {
+            fits: { type: Type.BOOLEAN },
+            note: { type: Type.STRING },
+          },
+          required: ['fits', 'note'],
+        },
+        strengths: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: 'At most 2 evidence-backed strengths, each quoting his text.',
+        },
+        upgrades: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              plain: { type: Type.STRING },
+              better: { type: Type.STRING },
+            },
+            required: ['plain', 'better'],
+          },
+          description: 'At most 3 plain-to-stronger phrase upgrades.',
+        },
+        nativeVersion: {
+          type: Type.STRING,
+          description: 'Full natural American English rewrite of the same content and length (±15%).',
+        },
+      },
+      required: [
+        'score',
+        'cefrEstimate',
+        'wordCount',
+        'errorsPer100Words',
+        'sentences',
+        'errors',
+        'frameworkCheck',
+        'toneCheck',
+        'strengths',
+        'upgrades',
+        'nativeVersion',
+      ],
+    } satisfies Schema,
+    validate: (data: unknown): data is DiagnosisResult => {
+      if (!data || typeof data !== 'object') return false;
+      const d = data as Record<string, unknown>;
+      if (
+        typeof d.score !== 'number' ||
+        typeof d.cefrEstimate !== 'string' ||
+        typeof d.wordCount !== 'number' ||
+        typeof d.errorsPer100Words !== 'number' ||
+        typeof d.nativeVersion !== 'string' ||
+        !Array.isArray(d.sentences) ||
+        !Array.isArray(d.errors) ||
+        !Array.isArray(d.strengths) ||
+        !Array.isArray(d.upgrades) ||
+        !d.frameworkCheck ||
+        typeof d.frameworkCheck !== 'object' ||
+        !d.toneCheck ||
+        typeof d.toneCheck !== 'object'
+      ) {
+        return false;
+      }
+      // Normalize/check each error's type softly so minor invalid types don't break everything
+      for (const e of d.errors) {
+        if (!e || typeof e !== 'object') return false;
+        const errObj = e as Record<string, unknown>;
+        if (
+          typeof errObj.original !== 'string' ||
+          typeof errObj.corrected !== 'string' ||
+          typeof errObj.explanation !== 'string' ||
+          typeof errObj.sentenceIndex !== 'number'
+        ) {
+          return false;
+        }
+        if (typeof errObj.type !== 'string' || !ERROR_TYPE_SET.has(errObj.type)) {
+          errObj.type = 'word_choice';
+        }
+        if (errObj.severity !== 'major' && errObj.severity !== 'minor') {
+          errObj.severity = 'major';
+        }
+      }
+      return true;
+    },
+  } satisfies PromptSpec<DiagnosisResult>,
+
+  rewriteCheck: {
+    task: 'rewrite_check',
+    systemInstruction: `You are an American English writing coach checking a learner's self-rewrites.
+For each item, you receive:
+- sentenceIndex
+- the original flawed sentence
+- the list of errors originally diagnosed in that sentence
+- the learner's rewritten sentence
+
+Decide whether every original error is fixed AND whether any new grammar, article, preposition, calque, or unnatural-phrasing errors were introduced.
+Accept ANY natural, grammatically correct American English version — it does NOT need to match the suggested correction word-for-word.
+Only set fixed = true if all original errors are resolved and no major new errors remain.
+Keep "note" to one concise, practical sentence. Do NOT reveal the full corrected sentence in "note".`,
+    temperature: 0.15,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        results: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              sentenceIndex: { type: Type.INTEGER },
+              fixed: { type: Type.BOOLEAN },
+              newErrors: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    original: { type: Type.STRING },
+                    corrected: { type: Type.STRING },
+                    type: { type: Type.STRING },
+                    explanation: { type: Type.STRING },
+                  },
+                  required: ['original', 'corrected', 'type', 'explanation'],
+                },
+              },
+              note: { type: Type.STRING },
+            },
+            required: ['sentenceIndex', 'fixed', 'newErrors', 'note'],
+          },
+        },
+      },
+      required: ['results'],
+    } satisfies Schema,
+    validate: (data: unknown): data is RewriteCheckResult => {
+      if (!data || typeof data !== 'object') return false;
+      const obj = data as Record<string, unknown>;
+      if (!Array.isArray(obj.results)) return false;
+      return obj.results.every((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const r = item as Record<string, unknown>;
+        return (
+          typeof r.sentenceIndex === 'number' &&
+          typeof r.fixed === 'boolean' &&
+          Array.isArray(r.newErrors) &&
+          typeof r.note === 'string'
+        );
+      });
+    },
+  } satisfies PromptSpec<RewriteCheckResult>,
+
+  taskGenerate: {
+    task: 'task_generate',
+    systemInstruction: `You generate realistic English writing training scenarios for Muhammad Abdullah, a 19-year-old Pakistani professional in Lahore with an AI automation (n8n, Python) background preparing to work with American companies and US customers as a Customer Experience Specialist at ibex.
+
+Generate a fresh scenario strictly matching the requested "kind":
+- "email": realistic professional email scenario to an American recruiter, manager, client, or colleague. Populate recipientName, relationship, situation, goal, title, instructions.
+- "cx_email": realistic incoming email from a US customer (tone: angry, confused, or polite) about an order, billing, account, or service issue. Populate customerName, customerTone, customerSubject, customerEmail (4-6 realistic sentences), issueCategory, title, instructions.
+- "tone_lab": one plain, neutral base message (2-3 sentences) about a realistic work/service situation that he will rewrite in 3 registers (casual to a friend, professional to a manager, empathetic to an upset customer). Populate baseMessage, title, instructions.
+- "essay": a genuinely debatable, abstract topic in society, technology, education, work, or ethics (NEVER daily life, routines, or hobbies). Populate essayTopic, essayDomain, title, instructions.
+
+Never repeat any of the recent scenario titles provided in the prompt. Be concrete, realistic, and culturally accurate for US workplace/CX communication.`,
+    temperature: 0.75,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        kind: {
+          type: Type.STRING,
+          enum: ['email', 'cx_email', 'tone_lab', 'essay'],
+        },
+        title: {
+          type: Type.STRING,
+          description: 'Short distinct scenario title (4-9 words).',
+        },
+        instructions: {
+          type: Type.STRING,
+          description: 'Clear 1-2 sentence prompt telling him exactly what to write.',
+        },
+        recipientName: { type: Type.STRING },
+        relationship: { type: Type.STRING },
+        situation: { type: Type.STRING },
+        goal: { type: Type.STRING },
+        customerName: { type: Type.STRING },
+        customerTone: { type: Type.STRING, enum: ['angry', 'confused', 'polite'] },
+        customerSubject: { type: Type.STRING },
+        customerEmail: { type: Type.STRING },
+        issueCategory: { type: Type.STRING },
+        baseMessage: { type: Type.STRING },
+        essayTopic: { type: Type.STRING },
+        essayDomain: { type: Type.STRING },
+      },
+      required: ['kind', 'title', 'instructions'],
+    } satisfies Schema,
+    validate: (data: unknown): data is GeneratedTaskScenario => {
+      if (!data || typeof data !== 'object') return false;
+      const d = data as Record<string, unknown>;
+      return (
+        typeof d.kind === 'string' &&
+        typeof d.title === 'string' &&
+        typeof d.instructions === 'string'
+      );
+    },
+  } satisfies PromptSpec<GeneratedTaskScenario>,
 };
 
 export const TEST_GEMINI_SAMPLE_INPUT =

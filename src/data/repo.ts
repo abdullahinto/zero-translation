@@ -366,8 +366,37 @@ export async function completeBlock(
   };
 }
 
+export async function attachBlockSession(
+  scope: RepoScope,
+  dayDoc: ProgramDayDoc,
+  blockId: DailyBlockId,
+  resultRef: string,
+  startedAt: number,
+  todayKey: string
+): Promise<ProgramDayDoc> {
+  const existing = dayDoc.blocks[blockId];
+  const nextBlocks = reconcileBlockStatuses(dayDoc.programDay, {
+    ...dayDoc.blocks,
+    [blockId]: {
+      status: 'in_progress',
+      startedAt: existing?.startedAt ?? startedAt,
+      completedAt: null,
+      resultRef,
+    },
+  });
+
+  const updated: ProgramDayDoc = {
+    ...dayDoc,
+    startedDayKey: dayDoc.startedDayKey ?? todayKey,
+    blocks: nextBlocks,
+  };
+
+  await saveProgramDay(scope, updated);
+  return updated;
+}
+
 // ============================================================================
-// Phase 2-5 Collection Repositories (ready for future phases + Phase 1 tests)
+// Phase 2-5 Collection Repositories
 // ============================================================================
 
 export async function saveSubmission(
@@ -378,12 +407,57 @@ export async function saveSubmission(
   return ref.id;
 }
 
+export async function getSubmission(
+  scope: RepoScope,
+  submissionId: string
+): Promise<SubmissionDoc | null> {
+  const snap = await getDoc(scopedDoc(scope, 'submissions', submissionId));
+  if (!snap.exists()) return null;
+  return { id: snap.id, ...(snap.data() as Omit<SubmissionDoc, 'id'>) };
+}
+
 export async function updateSubmission(
   scope: RepoScope,
   submissionId: string,
   patch: Partial<SubmissionDoc>
 ): Promise<void> {
   await setDoc(scopedDoc(scope, 'submissions', submissionId), patch, { merge: true });
+}
+
+export async function getRecentScenarioTitles(
+  scope: RepoScope,
+  maxCount: number = 10
+): Promise<string[]> {
+  const snap = await getDocs(scopedCol(scope, 'submissions'));
+  const docs = snap.docs
+    .map((d) => d.data() as SubmissionDoc)
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+
+  const titles: string[] = [];
+  for (const sub of docs) {
+    const promptObj = sub.prompt as { title?: unknown } | undefined;
+    if (promptObj && typeof promptObj.title === 'string' && promptObj.title.trim()) {
+      titles.push(promptObj.title.trim());
+    }
+    if (titles.length >= maxCount) break;
+  }
+  return titles;
+}
+
+export async function getSubmissionsForProgramDay(
+  scope: RepoScope,
+  attempt: number,
+  programDay: number
+): Promise<SubmissionDoc[]> {
+  const q = query(
+    scopedCol(scope, 'submissions'),
+    where('attempt', '==', attempt),
+    where('programDay', '==', programDay)
+  );
+  const snap = await getDocs(q);
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<SubmissionDoc, 'id'>) }))
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
 }
 
 export async function addErrorLog(
@@ -394,9 +468,45 @@ export async function addErrorLog(
   return ref.id;
 }
 
+export async function addErrorLogsBatch(
+  scope: RepoScope,
+  entries: Omit<ErrorLogDoc, 'id'>[]
+): Promise<string[]> {
+  if (entries.length === 0) return [];
+  const db = getFirebaseDb();
+  const batch = writeBatch(db);
+  const col = scopedCol(scope, 'errors');
+  const ids: string[] = [];
+
+  for (const entry of entries) {
+    const docRef = doc(col);
+    batch.set(docRef, entry);
+    ids.push(docRef.id);
+  }
+
+  await batch.commit();
+  return ids;
+}
+
 export async function getErrorLogs(scope: RepoScope): Promise<ErrorLogDoc[]> {
   const snap = await getDocs(scopedCol(scope, 'errors'));
   return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ErrorLogDoc, 'id'>) }));
+}
+
+export async function getErrorsForTodayReview(
+  scope: RepoScope,
+  dayKey: string,
+  attempt: number,
+  programDay: number
+): Promise<ErrorLogDoc[]> {
+  const all = await getErrorLogs(scope);
+  return all
+    .filter(
+      (e) =>
+        e.dayKey === dayKey ||
+        (e.programDay === programDay && (e.attempt ?? attempt) === attempt)
+    )
+    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
 }
 
 export async function getErrorCount(scope: RepoScope): Promise<number> {
@@ -427,9 +537,89 @@ export async function touchVocabItem(
   return initial;
 }
 
+export async function recordVocabUse(
+  scope: RepoScope,
+  vocabId: string,
+  dayKey: string,
+  sentence: string,
+  prompted: boolean,
+  correct: boolean
+): Promise<void> {
+  const ref = scopedDoc(scope, 'vocab', vocabId);
+  const snap = await getDoc(ref);
+  const tomorrowMs = Date.now() + 24 * 60 * 60 * 1000;
+
+  if (!snap.exists()) {
+    const docData: VocabProgressDoc = {
+      status: prompted ? 'learning' : 'practicing',
+      uses: [{ dayKey, sentence, prompted, correct }],
+      nextDueAt: tomorrowMs,
+      introducedDayKey: dayKey,
+    };
+    await setDoc(ref, docData);
+    return;
+  }
+
+  const existing = snap.data() as VocabProgressDoc;
+  const uses = [...(existing.uses ?? []), { dayKey, sentence, prompted, correct }];
+  const unpromptedCount = uses.filter((u) => !u.prompted && u.correct).length;
+  const nextStatus: VocabProgressDoc['status'] =
+    unpromptedCount >= 3
+      ? 'owned'
+      : uses.length >= 2
+        ? 'practicing'
+        : existing.status === 'new'
+          ? 'learning'
+          : existing.status;
+
+  await setDoc(ref, {
+    ...existing,
+    status: nextStatus,
+    uses,
+    nextDueAt: tomorrowMs,
+  });
+}
+
 export async function getStories(scope: RepoScope): Promise<StoryDoc[]> {
   const snap = await getDocs(scopedCol(scope, 'stories'));
   return snap.docs.map((d) => d.data() as StoryDoc);
+}
+
+export async function saveStoryDraftAndFinal(
+  scope: RepoScope,
+  storyId: string,
+  meta: {
+    title: string;
+    type: string;
+    facts?: string[];
+    star?: { S: string; T: string; A: string; R: string };
+  },
+  draft: { text: string; submissionId: string; score: number | null },
+  finalText: string
+): Promise<void> {
+  const ref = scopedDoc(scope, 'stories', storyId);
+  const snap = await getDoc(ref);
+
+  if (snap.exists()) {
+    const existing = snap.data() as StoryDoc;
+    const drafts = [...(existing.drafts ?? []), draft];
+    await setDoc(ref, {
+      ...existing,
+      drafts,
+      finalText: finalText.trim() || existing.finalText,
+    });
+  } else {
+    const fresh: StoryDoc = {
+      id: storyId,
+      title: meta.title,
+      type: meta.type,
+      facts: meta.facts ?? [],
+      star: meta.star ?? { S: '', T: '', A: '', R: '' },
+      drafts: [draft],
+      finalText: finalText.trim(),
+    };
+    await setDoc(ref, fresh);
+  }
 }
 
 export async function addSpeakingLog(
@@ -445,6 +635,72 @@ export async function saveDailyMetric(
   metric: DailyMetricDoc
 ): Promise<void> {
   await setDoc(scopedDoc(scope, 'metrics', metric.dayKey), metric, { merge: true });
+}
+
+export async function getDailyMetric(
+  scope: RepoScope,
+  dayKey: string
+): Promise<DailyMetricDoc | null> {
+  const snap = await getDoc(scopedDoc(scope, 'metrics', dayKey));
+  return snap.exists() ? (snap.data() as DailyMetricDoc) : null;
+}
+
+export async function getPreviousDailyMetric(
+  scope: RepoScope,
+  beforeDayKey: string
+): Promise<DailyMetricDoc | null> {
+  const snap = await getDocs(scopedCol(scope, 'metrics'));
+  const prior = snap.docs
+    .map((d) => d.data() as DailyMetricDoc)
+    .filter((m) => m.dayKey && m.dayKey < beforeDayKey)
+    .sort((a, b) => (a.dayKey < b.dayKey ? 1 : -1));
+  return prior[0] ?? null;
+}
+
+export async function upsertDailyMetric(
+  scope: RepoScope,
+  dayKey: string,
+  patch: Partial<DailyMetricDoc> & { addWords?: number; addErrors?: number; completedProgramDay?: number }
+): Promise<DailyMetricDoc> {
+  const existing = await getDailyMetric(scope, dayKey);
+  const completedDays = new Set<number>(existing?.programDaysCompleted ?? []);
+  if (patch.completedProgramDay !== undefined) {
+    completedDays.add(patch.completedProgramDay);
+  }
+
+  const merged: DailyMetricDoc = {
+    dayKey,
+    programDaysCompleted: Array.from(completedDays).sort((a, b) => a - b),
+    wordsWritten: (existing?.wordsWritten ?? 0) + (patch.addWords ?? 0),
+    errorsLogged: (existing?.errorsLogged ?? 0) + (patch.addErrors ?? 0),
+    mainTaskScore:
+      patch.mainTaskScore !== undefined
+        ? patch.mainTaskScore
+        : (existing?.mainTaskScore ?? null),
+    errorsPer100Words:
+      patch.errorsPer100Words !== undefined
+        ? patch.errorsPer100Words
+        : (existing?.errorsPer100Words ?? null),
+    mainTaskKind:
+      patch.mainTaskKind !== undefined
+        ? patch.mainTaskKind
+        : (existing?.mainTaskKind ?? null),
+    mainTaskSubmissionId:
+      patch.mainTaskSubmissionId !== undefined
+        ? patch.mainTaskSubmissionId
+        : (existing?.mainTaskSubmissionId ?? null),
+    speakingMinutes:
+      patch.speakingMinutes !== undefined
+        ? patch.speakingMinutes
+        : existing?.speakingMinutes,
+    writingMinutes:
+      patch.writingMinutes !== undefined
+        ? patch.writingMinutes
+        : existing?.writingMinutes,
+  };
+
+  await setDoc(scopedDoc(scope, 'metrics', dayKey), merged, { merge: true });
+  return merged;
 }
 
 /**

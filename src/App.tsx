@@ -17,6 +17,7 @@ import type {
   UserStateDoc,
 } from './data/types';
 import { getBlockSpecsForDay, getEffectiveDayKey } from './engine/day';
+import { isBlockBuilt } from './engine/enabledBlocks';
 import {
   signInWithGoogle,
   signOutUser,
@@ -24,6 +25,8 @@ import {
 } from './firebase/app';
 import { ALLOWED_EMAIL, isFirebaseConfigured } from './firebase/config';
 import { BlockPlaceholderScreen } from './screens/BlockPlaceholderScreen';
+import { CloseDayScreen } from './screens/CloseDayScreen';
+import { MainTaskScreen } from './screens/MainTaskScreen';
 import { ProgramMapScreen } from './screens/ProgramMapScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { SignInScreen } from './screens/SignInScreen';
@@ -210,6 +213,12 @@ export default function App() {
 
   const handleStartBlock = async (blockSpec: DailyBlockDef) => {
     if (!scope || !activeDayDoc) return;
+    // Built modules manage their own start timing (e.g., Main Task starts timer only on "Start writing")
+    if (isBlockBuilt(blockSpec.id)) {
+      setActiveBlockId(blockSpec.id);
+      return;
+    }
+
     setStartingBlockId(blockSpec.id);
     try {
       const updated = await startBlock(scope, activeDayDoc, blockSpec.id, todayKey);
@@ -221,7 +230,7 @@ export default function App() {
     }
   };
 
-  const handleMarkBlockDone = async () => {
+  const handleMarkBlockDone = async (resultRef: string | null = null) => {
     if (!scope || !userState || !activeDayDoc || !activeBlockId) return;
     setCompletingBlock(true);
     try {
@@ -230,7 +239,8 @@ export default function App() {
         userState,
         activeDayDoc,
         activeBlockId,
-        todayKey
+        todayKey,
+        resultRef
       );
       setUserState(result.updatedState);
       setActiveDayDoc(result.nextActiveDayDoc);
@@ -454,13 +464,37 @@ export default function App() {
           </div>
         ) : userState && activeDayDoc ? (
           activeBlockSpec ? (
-            <BlockPlaceholderScreen
-              dayDoc={activeDayDoc}
-              blockSpec={activeBlockSpec}
-              onBack={() => setActiveBlockId(null)}
-              onMarkDone={handleMarkBlockDone}
-              completing={completingBlock}
-            />
+            activeBlockSpec.id === 'main' ? (
+              <MainTaskScreen
+                scope={scope}
+                dayDoc={activeDayDoc}
+                todayKey={todayKey}
+                onDayDocUpdated={(nextDoc) => {
+                  setActiveDayDoc(nextDoc);
+                  setAttemptDays((prev) => ({ ...prev, [nextDoc.programDay]: nextDoc }));
+                }}
+                onBack={() => setActiveBlockId(null)}
+                onCompleteMainBlock={(refId) => handleMarkBlockDone(refId)}
+                completingBlock={completingBlock}
+              />
+            ) : activeBlockSpec.id === 'close' ? (
+              <CloseDayScreen
+                scope={scope}
+                dayDoc={activeDayDoc}
+                todayKey={todayKey}
+                onBack={() => setActiveBlockId(null)}
+                onCloseDay={() => handleMarkBlockDone(null)}
+                closing={completingBlock}
+              />
+            ) : (
+              <BlockPlaceholderScreen
+                dayDoc={activeDayDoc}
+                blockSpec={activeBlockSpec}
+                onBack={() => setActiveBlockId(null)}
+                onMarkDone={() => handleMarkBlockDone(null)}
+                completing={completingBlock}
+              />
+            )
           ) : activeTab === 'today' ? (
             <TodayScreen
               state={userState}

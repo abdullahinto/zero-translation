@@ -4,19 +4,19 @@ export type BlockModuleMode = 'built' | 'placeholder' | 'not_built';
 
 /**
  * Single source of truth for which training modules are built.
- * Each later phase updates entries from 'placeholder' or 'not_built' to 'built'.
+ * Phase 2: 'main' and 'close' are now built.
  *
  * - 'built': real training module is active
- * - 'placeholder': Phase 1 placeholder screen with timer + "Mark done" for Day Engine verification
+ * - 'placeholder': Phase 1 placeholder screen with timer + "Mark done"
  * - 'not_built': counts as done for progression/completion and renders a grey "Not built" label
  */
 export const ENABLED_BLOCKS: Record<DailyBlockId, BlockModuleMode> = {
   flow: 'placeholder',
   gym: 'placeholder',
   vocab: 'placeholder',
-  main: 'placeholder',
+  main: 'built',
   speaking_import: 'placeholder',
-  close: 'placeholder',
+  close: 'built',
   mock: 'not_built',
 };
 
@@ -26,4 +26,8 @@ export function getBlockModuleMode(blockId: DailyBlockId): BlockModuleMode {
 
 export function isBlockNotBuilt(blockId: DailyBlockId): boolean {
   return getBlockModuleMode(blockId) === 'not_built';
+}
+
+export function isBlockBuilt(blockId: DailyBlockId): boolean {
+  return getBlockModuleMode(blockId) === 'built';
 }
