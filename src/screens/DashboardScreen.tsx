@@ -39,11 +39,12 @@ import type {
 } from '../data/types';
 import { seed } from '../data/seed';
 import { buildDashboardBundle } from '../engine/dashboard';
-import { getPhaseForDay } from '../engine/day';
+import { formatDayKeyShort, getPhaseForDay } from '../engine/day';
 
 interface DashboardScreenProps {
   scope: RepoScope;
   state: UserStateDoc;
+  todayKey: string;
 }
 
 type DashboardSubTab = 'overview' | 'error_log' | 'story_bank';
@@ -66,7 +67,7 @@ const VOCAB_STAGE_COLORS: Record<string, string> = {
   owned: '#10B981',
 };
 
-export function DashboardScreen({ scope, state }: DashboardScreenProps) {
+export function DashboardScreen({ scope, state, todayKey }: DashboardScreenProps) {
   const [subTab, setSubTab] = useState<DashboardSubTab>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -115,6 +116,7 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
     () =>
       buildDashboardBundle({
         state,
+        todayKey,
         metrics,
         errors,
         submissions,
@@ -122,7 +124,7 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
         vocabProgress,
         mocks,
       }),
-    [state, metrics, errors, submissions, speakingLogs, vocabProgress, mocks]
+    [state, todayKey, metrics, errors, submissions, speakingLogs, vocabProgress, mocks]
   );
 
   const phase = getPhaseForDay(state.currentProgramDay);
@@ -233,7 +235,11 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
             <KpiCard
               label="Owned Vocab"
               value={`${bundle.kpis.ownedVocab} / ${bundle.kpis.ownedVocabTarget}`}
-              sub="Day 30 target"
+              sub={
+                bundle.kpis.day30Date
+                  ? `Day 30 · ${formatDayKeyShort(bundle.kpis.day30Date)}`
+                  : 'Day 30 target'
+              }
               accent={
                 bundle.kpis.ownedVocab >= bundle.kpis.ownedVocabTarget
                   ? 'emerald'
@@ -248,13 +254,19 @@ export function DashboardScreen({ scope, state }: DashboardScreenProps) {
             <KpiCard
               label="ibex Walk-in"
               value={
-                bundle.kpis.daysToIbexWalkIn === null
-                  ? 'Passed'
-                  : bundle.kpis.daysToIbexWalkIn === 0
-                    ? 'Today'
-                    : `${bundle.kpis.daysToIbexWalkIn}d`
+                !bundle.kpis.sprintStartDate
+                  ? '—'
+                  : bundle.kpis.daysToIbexWalkIn === null
+                    ? 'Passed'
+                    : bundle.kpis.daysToIbexWalkIn === 0
+                      ? 'Today'
+                      : `${bundle.kpis.daysToIbexWalkIn}d`
               }
-              sub={`Day ${bundle.kpis.ibexWalkInDay} target`}
+              sub={
+                bundle.kpis.ibexWalkInDate
+                  ? `Day ${bundle.kpis.ibexWalkInDay} · ${formatDayKeyShort(bundle.kpis.ibexWalkInDate)}`
+                  : `Day ${bundle.kpis.ibexWalkInDay} · Not started`
+              }
               accent={
                 bundle.kpis.daysToIbexWalkIn !== null && bundle.kpis.daysToIbexWalkIn <= 5
                   ? 'amber'

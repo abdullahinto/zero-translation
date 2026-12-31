@@ -9,6 +9,8 @@ import type {
   VocabProgressDoc,
 } from '../data/types';
 
+import { diffDayKeys, getMilestoneDayKey, getSprintStartDate } from './day';
+
 export interface DashboardKpis {
   programDay: number;
   programLengthDays: number;
@@ -19,8 +21,11 @@ export interface DashboardKpis {
   ownedVocabTarget: number;
   openErrors: number;
   totalErrors: number;
-  daysToIbexWalkIn: number | null; // null if passed (>28)
+  sprintStartDate: string | null;
+  daysToIbexWalkIn: number | null; // null if not started or passed
   ibexWalkInDay: number;
+  ibexWalkInDate: string | null;
+  day30Date: string | null;
 }
 
 export interface ErrorsPer100Point {
@@ -144,6 +149,7 @@ function round1(n: number): number {
 
 export function buildDashboardBundle(params: {
   state: UserStateDoc;
+  todayKey: string;
   metrics: DailyMetricDoc[];
   errors: ErrorLogDoc[];
   submissions: SubmissionDoc[];
@@ -151,7 +157,7 @@ export function buildDashboardBundle(params: {
   vocabProgress: Record<string, VocabProgressDoc>;
   mocks: MockDoc[];
 }): DashboardBundle {
-  const { state, metrics, errors, submissions, speakingLogs, vocabProgress, mocks } = params;
+  const { state, todayKey, metrics, errors, submissions, speakingLogs, vocabProgress, mocks } = params;
 
   // 1. Vocab funnel counts across all bundled seed.vocab items
   let vocabNew = 0;
@@ -175,10 +181,11 @@ export function buildDashboardBundle(params: {
 
   // 2. KPI cards
   const openErrors = errors.filter((e) => e.status !== 'resolved').length;
-  const daysToIbexWalkIn =
-    state.currentProgramDay <= IBEX_WALK_IN_DAY
-      ? IBEX_WALK_IN_DAY - state.currentProgramDay
-      : null;
+  const sprintStartDate = getSprintStartDate(state);
+  const ibexWalkInDate = getMilestoneDayKey(sprintStartDate, IBEX_WALK_IN_DAY);
+  const day30Date = getMilestoneDayKey(sprintStartDate, 30);
+  const rawDaysToIbex = ibexWalkInDate ? diffDayKeys(todayKey, ibexWalkInDate) : null;
+  const daysToIbexWalkIn = rawDaysToIbex !== null && rawDaysToIbex >= 0 ? rawDaysToIbex : null;
 
   const kpis: DashboardKpis = {
     programDay: state.currentProgramDay,
@@ -190,8 +197,11 @@ export function buildDashboardBundle(params: {
     ownedVocabTarget: OWNED_VOCAB_DAY30_TARGET,
     openErrors,
     totalErrors: errors.length,
+    sprintStartDate,
     daysToIbexWalkIn,
     ibexWalkInDay: IBEX_WALK_IN_DAY,
+    ibexWalkInDate,
+    day30Date,
   };
 
   // Collect all known dayKeys chronologically

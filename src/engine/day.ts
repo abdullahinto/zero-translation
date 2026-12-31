@@ -14,7 +14,7 @@ import { isBlockNotBuilt } from './enabledBlocks';
 const KARACHI_TZ = seed.profile.timezone || 'Asia/Karachi';
 const DAY_BOUNDARY_HOUR = seed.profile.dayBoundaryHour ?? 5;
 const MOCK_MILESTONE_DAYS = new Set([7, 14, 21, 30]);
-export const SPRINT_START_DATE = seed.profile.sprintStartDate || '2026-12-18';
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const MAIN_TASK_LABELS: Record<string, string> = {
   story_star: 'STAR Story Drill',
@@ -76,20 +76,46 @@ export function parseDayKeyToUtcMs(dayKey: string): number {
 }
 
 /**
- * True only in real mode before the official sprint start dayKey (2026-12-18).
+ * Reads the validated sprintStartDate dayKey from a UserStateDoc (or returns null if not started).
  */
-export function isPreSprint(todayKey: string, testMode: boolean): boolean {
-  return !testMode && todayKey < SPRINT_START_DATE;
+export function getSprintStartDate(
+  state: Pick<UserStateDoc, 'sprintStartDate'> | null | undefined
+): string | null {
+  const val = state?.sprintStartDate;
+  if (typeof val === 'string' && DAY_KEY_RE.test(val.trim())) {
+    return val.trim();
+  }
+  return null;
 }
 
 /**
- * Exact UTC timestamp for SPRINT_START_DATE at 05:00 Asia/Karachi (UTC+5):
- * 2026-12-18 05:00 PKT === 2026-12-18T00:00:00.000Z.
+ * True when the user has not yet pressed "Start Day 1" (sprintStartDate is null).
  */
-export function getSprintStartUtcMs(): number {
+export function isSprintNotStarted(
+  sprintStartDate: string | null | undefined
+): boolean {
+  return !(typeof sprintStartDate === 'string' && DAY_KEY_RE.test(sprintStartDate.trim()));
+}
+
+/**
+ * True when a sprint start date is set and todayKey is strictly before it.
+ */
+export function isPreSprint(
+  todayKey: string,
+  sprintStartDate: string | null | undefined
+): boolean {
+  if (isSprintNotStarted(sprintStartDate)) return false;
+  return todayKey < (sprintStartDate as string).trim();
+}
+
+/**
+ * Exact UTC timestamp for the given sprintStartDate at 05:00 Asia/Karachi (UTC+5):
+ * e.g. 2026-12-30 05:00 PKT === 2026-12-30T00:00:00.000Z.
+ */
+export function getSprintStartUtcMs(sprintStartDate: string): number {
   const karachiOffsetHours = 5;
   return (
-    parseDayKeyToUtcMs(SPRINT_START_DATE) +
+    parseDayKeyToUtcMs(sprintStartDate) +
     (DAY_BOUNDARY_HOUR - karachiOffsetHours) * 60 * 60 * 1000
   );
 }
@@ -129,6 +155,28 @@ export function formatDayKeyDisplay(dayKey: string): string {
     day: 'numeric',
     year: 'numeric',
   }).format(new Date(ms));
+}
+
+export function formatDayKeyShort(dayKey: string): string {
+  const ms = parseDayKeyToUtcMs(dayKey);
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(new Date(ms));
+}
+
+/**
+ * Computes the calendar dayKey for a given programDay relative to sprintStartDate
+ * (Day 1 = sprintStartDate, Day 28 = sprintStartDate + 27, Day 30 = sprintStartDate + 29).
+ */
+export function getMilestoneDayKey(
+  sprintStartDate: string | null | undefined,
+  programDay: number
+): string | null {
+  if (isSprintNotStarted(sprintStartDate)) return null;
+  return addDaysToDayKey((sprintStartDate as string).trim(), Math.max(1, programDay) - 1);
 }
 
 export function getPhaseForDay(programDay: number): PhaseDef {
@@ -328,15 +376,19 @@ export function getDoubleLoadDays(programDay: number): number[] {
   return [first, first + 1];
 }
 
-export function createInitialUserState(todayKey: string): UserStateDoc {
+export function createInitialUserState(
+  todayKey: string,
+  sprintStartDate: string | null = null
+): UserStateDoc {
   return {
+    sprintStartDate,
     currentProgramDay: 1,
     attempt: 1,
     streak: 0,
     longestStreak: 0,
     missesThisAttempt: 0,
     missLog: [],
-    lastEvaluatedDayKey: todayKey,
+    lastEvaluatedDayKey: sprintStartDate ?? todayKey,
     backlog: [],
     requiredToday: [1],
     completedToday: [],
@@ -377,7 +429,8 @@ export function evaluateDayBoundary(
   todayKey: string,
   options: EvaluateDayBoundaryOptions = {}
 ): DayEvaluationResult {
-  const enforceSprintStart = options.enforceSprintStart ?? false;
+  const enforceSprintStart = options.enforceSprintStart ?? true;
+  const sprintStartDate = getSprintStartDate(state);
 
   // Normalize older/partial documents gracefully
   const baseRequired =
@@ -389,6 +442,7 @@ export function evaluateDayBoundary(
 
   const working: UserStateDoc = {
     ...state,
+    sprintStartDate,
     missLog: [...(state.missLog ?? [])],
     backlog: [...(state.backlog ?? [])],
     requiredToday: [...baseRequired],
@@ -397,8 +451,19 @@ export function evaluateDayBoundary(
     pendingResetNotice: state.pendingResetNotice ?? null,
   };
 
-  // Pre-sprint guard (real mode): never count misses or advance days before SPRINT_START_DATE
-  if (enforceSprintStart && todayKey < SPRINT_START_DATE) {
+  // Not-started guard: never evaluate misses, advance days, or change streak while sprintStartDate is null
+  if (!sprintStartDate) {
+    return {
+      nextState: working,
+      changed: false,
+      missedDaysAdded: 0,
+      didReset: false,
+      shouldResetCurrentDayBlocks: false,
+    };
+  }
+
+  // Pre-sprint guard: never count misses or advance days before sprintStartDate
+  if (enforceSprintStart && todayKey < sprintStartDate) {
     const changed = working.lastEvaluatedDayKey !== todayKey;
     working.lastEvaluatedDayKey = todayKey;
     return {
@@ -411,7 +476,7 @@ export function evaluateDayBoundary(
   }
 
   if (!working.lastEvaluatedDayKey) {
-    working.lastEvaluatedDayKey = todayKey;
+    working.lastEvaluatedDayKey = sprintStartDate;
     return {
       nextState: working,
       changed: true,
@@ -421,14 +486,14 @@ export function evaluateDayBoundary(
     };
   }
 
-  // If the account was touched prior to sprint start, clamp baseline to SPRINT_START_DATE
-  // so pre-sprint days never count as misses once Dec 18 arrives.
-  if (enforceSprintStart && working.lastEvaluatedDayKey < SPRINT_START_DATE) {
-    working.lastEvaluatedDayKey = SPRINT_START_DATE;
-    if (todayKey === SPRINT_START_DATE) {
+  // If the account was touched prior to sprint start, clamp baseline to sprintStartDate
+  // so pre-sprint days never count as misses once Day 1 arrives.
+  if (enforceSprintStart && working.lastEvaluatedDayKey < sprintStartDate) {
+    working.lastEvaluatedDayKey = sprintStartDate;
+    if (todayKey === sprintStartDate) {
       return {
         nextState: working,
-        changed: state.lastEvaluatedDayKey !== SPRINT_START_DATE,
+        changed: state.lastEvaluatedDayKey !== sprintStartDate,
         missedDaysAdded: 0,
         didReset: false,
         shouldResetCurrentDayBlocks: false,

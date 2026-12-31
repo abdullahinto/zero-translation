@@ -9,6 +9,7 @@ import {
   dismissResetNotice,
   getDisplayProgramDay,
   startBlock,
+  startSprint,
   subscribeToAttemptDays,
   subscribeToUserState,
   type RepoScope,
@@ -21,10 +22,13 @@ import type {
   UserStateDoc,
 } from './data/types';
 import {
+  diffDayKeys,
   getBlockSpecsForDay,
   getKarachiDayKey,
   getNextUnlockedBlockId,
+  getSprintStartDate,
   isPreSprint,
+  isSprintNotStarted,
 } from './engine/day';
 import { isBlockBuilt } from './engine/enabledBlocks';
 import {
@@ -88,6 +92,7 @@ export default function App() {
   const [errorCount, setErrorCount] = useState(0);
 
   const [startingBlockId, setStartingBlockId] = useState<DailyBlockId | null>(null);
+  const [startingSprint, setStartingSprint] = useState(false);
   const [completingBlock, setCompletingBlock] = useState(false);
   const [acknowledgingReset, setAcknowledgingReset] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
@@ -238,8 +243,8 @@ export default function App() {
     const unsub = subscribeToUserState(
       scope,
       (remoteState) => {
-        if (!remoteState) {
-          // Another tab ran pre-sprint reset or wiped test namespace -> re-bootstrap cleanly
+        if (!remoteState || !('sprintStartDate' in remoteState)) {
+          // Another tab reset to not-started, wiped test namespace, or a legacy doc needs migration
           if (!isFirstSnapshot) {
             setActiveBlockId(null);
             void syncTrainingState(scope, todayKeyRef.current);
@@ -301,6 +306,8 @@ export default function App() {
   const missingDaySyncKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!userState) return;
+    // When not started, no days/ docs exist yet in Firestore — keep in-memory Day 1 doc
+    if (isSprintNotStarted(getSprintStartDate(userState))) return;
     const displayDay = getDisplayProgramDay(userState, todayKey);
     const liveDay = attemptDays[displayDay];
     const syncKey = `${scope?.testMode ? 'test' : 'real'}_${userState.attempt}_${displayDay}_${todayKey}`;
@@ -361,9 +368,24 @@ export default function App() {
     }
   };
 
+  const handleStartSprint = async (startDayKey: string) => {
+    if (!scope || startingSprint) return;
+    setStartingSprint(true);
+    try {
+      const result = await startSprint(scope, startDayKey);
+      setActiveBlockId(null);
+      setUserState(result.state);
+      setActiveDayDoc(result.activeDayDoc);
+      setAttemptDays({ [result.activeDayDoc.programDay]: result.activeDayDoc });
+    } finally {
+      setStartingSprint(false);
+    }
+  };
+
   const handleStartBlock = async (blockSpec: DailyBlockDef) => {
     if (!scope || !activeDayDoc || !userState) return;
-    if (isPreSprint(todayKey, scope.testMode)) return;
+    const startKey = getSprintStartDate(userState);
+    if (isSprintNotStarted(startKey) || isPreSprint(todayKey, startKey)) return;
     if (userState.dayQuotaCompletedOn === todayKey) return;
     if (blockSpec.id !== getNextUnlockedBlockId(activeDayDoc)) return;
 
@@ -573,7 +595,15 @@ export default function App() {
           <div className="flex items-center gap-3 shrink-0">
             <PWAInstallButton compact />
             <span className="font-mono text-xs tabular-nums text-slate-400 whitespace-nowrap">
-              {userState ? `Day ${userState.currentProgramDay} / 90` : todayKey}
+              {!userState
+                ? todayKey
+                : isSprintNotStarted(getSprintStartDate(userState))
+                  ? 'Not started'
+                  : isPreSprint(todayKey, getSprintStartDate(userState))
+                    ? diffDayKeys(todayKey, getSprintStartDate(userState)!) === 1
+                      ? 'Starts tomorrow'
+                      : `Starts ${getSprintStartDate(userState)}`
+                    : `Day ${userState.currentProgramDay} / 90`}
             </span>
           </div>
         </div>
@@ -638,6 +668,7 @@ export default function App() {
             scope={scope}
             settings={settings}
             state={userState}
+            attemptDays={attemptDays}
             todayKey={todayKey}
             errorCount={errorCount}
             onUpdateSettings={handleUpdateSettings}
@@ -774,10 +805,12 @@ export default function App() {
               dayDoc={activeDayDoc}
               todayKey={todayKey}
               startingBlockId={startingBlockId}
+              startingSprint={startingSprint}
+              onStartSprint={handleStartSprint}
               onStartBlock={handleStartBlock}
             />
           ) : activeTab === 'dashboard' ? (
-            <DashboardScreen scope={scope} state={userState} />
+            <DashboardScreen scope={scope} state={userState} todayKey={todayKey} />
           ) : activeTab === 'forge' ? (
             <ForgeScreen scope={scope} />
           ) : (

@@ -2,10 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { seed } from '../data/seed';
 import type { ProgramDayDoc, UserStateDoc } from '../data/types';
 import {
+  formatDayKeyShort,
   getBlockSpecsForDay,
   getMainTaskTypeForDay,
+  getMilestoneDayKey,
   getMilestoneForDay,
   getPhaseForDay,
+  getSprintStartDate,
   getSprintWeekForDay,
   getThemeForDay,
   isProgramDayComplete,
@@ -76,10 +79,17 @@ export const ProgramMapScreen: React.FC<ProgramMapScreenProps> = ({
   const selectedStatus = getDayVisualState(selectedDay);
   const selectedWasMissed = missedDaysSet.has(selectedDay);
 
+  const sprintStartDate = getSprintStartDate(state);
+  const sprintEndDate = getMilestoneDayKey(sprintStartDate, 30);
+  const selectedScheduledDate = getMilestoneDayKey(sprintStartDate, selectedDay);
+
   const phases = [
     {
       title: 'Sprint — Days 1–30',
-      subtitle: 'Dec 18, 2026 – Jan 16, 2027 · ibex readiness sprint',
+      subtitle:
+        sprintStartDate && sprintEndDate
+          ? `${formatDayKeyShort(sprintStartDate)} – ${formatDayKeyShort(sprintEndDate)} · ibex readiness sprint`
+          : '30-day ibex readiness sprint · Start Day 1 to schedule dates',
       start: 1,
       end: 30,
       emphasized: true,
@@ -277,7 +287,7 @@ export const ProgramMapScreen: React.FC<ProgramMapScreenProps> = ({
           {selectedMilestone && (
             <div className="mt-4 rounded-md border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-300">
               Milestone: <span className="font-semibold">{MILESTONE_LABELS[selectedMilestone.type]}</span>
-              {selectedMilestone.type === 'ibex_walk_in' && ' (Target Jan 14, 2027)'}
+              {selectedScheduledDate ? ` (Target ${formatDayKeyShort(selectedScheduledDate)})` : ''}
             </div>
           )}
 
@@ -300,6 +310,14 @@ export const ProgramMapScreen: React.FC<ProgramMapScreenProps> = ({
                 {selectedDoc?.completedDayKey ?? '—'}
               </dd>
             </div>
+            {selectedScheduledDate && (
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="text-slate-400">Scheduled date</dt>
+                <dd className="font-mono tabular-nums text-slate-300">
+                  {formatDayKeyShort(selectedScheduledDate)}
+                </dd>
+              </div>
+            )}
             <div className="flex items-baseline justify-between gap-3">
               <dt className="text-slate-400">Today key</dt>
               <dd className="font-mono tabular-nums text-slate-400">{todayKey}</dd>
@@ -331,18 +349,24 @@ export const ProgramMapScreen: React.FC<ProgramMapScreenProps> = ({
           <div className="mt-6 border-t border-slate-800 pt-4">
             <p className="text-xs font-medium text-slate-400">Sprint Milestones</p>
             <ul className="mt-2 space-y-1.5 text-xs">
-              {seed.profile.milestones.map((m) => (
-                <li key={m.day} className="flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedDay(m.day)}
-                    className="font-mono tabular-nums text-slate-300 hover:text-amber-400 transition-colors"
-                  >
-                    Day {m.day}
-                  </button>
-                  <span className="text-slate-400">{MILESTONE_LABELS[m.type]}</span>
-                </li>
-              ))}
+              {seed.profile.milestones.map((m) => {
+                const mDate = getMilestoneDayKey(sprintStartDate, m.day);
+                return (
+                  <li key={m.day} className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDay(m.day)}
+                      className="font-mono tabular-nums text-slate-300 hover:text-amber-400 transition-colors shrink-0"
+                    >
+                      Day {m.day}
+                    </button>
+                    <span className="text-slate-400 text-right">
+                      {MILESTONE_LABELS[m.type]}
+                      {mDate ? ` · ${formatDayKeyShort(mDate)}` : ''}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           </div>
         </aside>

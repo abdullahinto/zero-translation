@@ -25,7 +25,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
         </p>
 
         <div className="mt-6 flex items-center gap-2 text-xs font-mono tabular-nums text-slate-500">
-          <span>Sprint Dec 18 – Jan 16</span>
+          <span>30-day sprint</span>
           <span aria-hidden="true">·</span>
           <span>105 min / day</span>
           <span aria-hidden="true">·</span>

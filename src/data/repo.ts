@@ -39,10 +39,11 @@ import {
   createInitialDayDoc,
   createInitialUserState,
   evaluateDayBoundary,
+  getSprintStartDate,
   isDoubleLoadActive,
   isProgramDayComplete,
+  isSprintNotStarted,
   reconcileBlockStatuses,
-  SPRINT_START_DATE,
 } from '../engine/day';
 import { computeNextVocabState } from '../engine/vocab';
 
@@ -137,9 +138,35 @@ export async function bootstrapUserSpace(
     profile = initialProfileSnap.data() as UserProfileDoc;
   }
 
+  // One-time migration: legacy meta/state docs created before flexible start
+  // have no `sprintStartDate` field. Clear meta/state and all docs in days/,
+  // set sprintStartDate to null, and leave errors/, vocab/, stories/,
+  // speakingLogs/, submissions/, metrics/, and mocks/ completely untouched.
+  const initialStateSnap = await getDoc(stateRef);
+  if (initialStateSnap.exists()) {
+    const rawState = initialStateSnap.data() as Record<string, unknown>;
+    if (!('sprintStartDate' in rawState)) {
+      await clearStateAndDays(scope);
+      const migratedState = createInitialUserState(todayKey, null);
+      await setDoc(stateRef, migratedState);
+      if (initialProfileSnap.exists()) {
+        profile = { ...profile, attempt: 1, sprintStartDate: null };
+        await setDoc(profileRef, { attempt: 1, sprintStartDate: null }, { merge: true });
+      }
+      const errorCount = await getErrorCount(scope);
+      return {
+        profile,
+        state: migratedState,
+        activeDayDoc: createInitialDayDoc(1, 1, false, null),
+        attemptDays: {},
+        errorCount,
+      };
+    }
+  }
+
   let state: UserStateDoc;
   let shouldResetCurrentDayBlocks = false;
-  const enforceSprintStart = !scope.testMode;
+  const enforceSprintStart = true;
 
   try {
     const txResult = await runTransaction(db, async (tx) => {
@@ -153,7 +180,7 @@ export async function bootstrapUserSpace(
         : profile;
 
       if (!txStateSnap.exists()) {
-        const freshState = createInitialUserState(todayKey);
+        const freshState = createInitialUserState(todayKey, null);
         tx.set(stateRef, freshState);
         return {
           profile: txProfile,
@@ -193,7 +220,7 @@ export async function bootstrapUserSpace(
     // Offline fallback using Firestore local cache
     const stateSnap = await getDoc(stateRef);
     if (!stateSnap.exists()) {
-      state = createInitialUserState(todayKey);
+      state = createInitialUserState(todayKey, null);
       await setDoc(stateRef, state);
     } else {
       const loadedState = stateSnap.data() as UserStateDoc;
@@ -210,6 +237,18 @@ export async function bootstrapUserSpace(
         }
       }
     }
+  }
+
+  // Not started yet: do not create any days/ docs until user presses "Start Day 1"
+  if (isSprintNotStarted(getSprintStartDate(state))) {
+    const errorCount = await getErrorCount(scope);
+    return {
+      profile,
+      state,
+      activeDayDoc: createInitialDayDoc(1, 1, false, null),
+      attemptDays: {},
+      errorCount,
+    };
   }
 
   // Determine which program day to display on Today screen
@@ -1181,35 +1220,115 @@ export async function upsertDailyMetric(
 }
 
 /**
- * Pre-sprint clean reset (real mode ONLY, strictly while todayKey < SPRINT_START_DATE).
- * Clears meta/state and all docs in days/ so Day 1 starts cleanly on 2026-12-18.
- * Preserves errors, vocab, stories, speakingLogs, and test sandbox.
+ * Deletes meta/state and every document in days/ for the given scope (real or test).
+ * Strictly leaves errors/, vocab/, stories/, speakingLogs/, submissions/, metrics/, and mocks/ untouched.
  */
-export async function resetPreSprintProgram(
-  uid: string,
-  todayKey: string
-): Promise<void> {
-  if (todayKey >= SPRINT_START_DATE) {
-    throw new Error(
-      `Pre-sprint reset is permanently disabled once ${SPRINT_START_DATE} begins.`
-    );
-  }
-  const realScope: RepoScope = { uid, testMode: false };
+async function clearStateAndDays(scope: RepoScope): Promise<void> {
   const db = getFirebaseDb();
+  const daysSnap = await getDocs(scopedCol(scope, 'days'));
+  const refsToDelete: DocumentReference[] = [
+    scopedDoc(scope, 'meta', 'state'),
+    ...daysSnap.docs.map((d) => d.ref),
+  ];
 
-  const daysSnap = await getDocs(scopedCol(realScope, 'days'));
-  const profileRef = scopedDoc(realScope, 'meta', 'profile');
+  // Commit in chunks of 400 to stay safely below Firestore's 500-op batch limit
+  for (let i = 0; i < refsToDelete.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const ref of refsToDelete.slice(i, i + 400)) {
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+}
+
+/**
+ * Starts the sprint on `startDayKey` (Today or Tomorrow) in the active scope.
+ * Clears any stale days/ docs, saves sprintStartDate, and creates a fresh Day 1
+ * (attempt 1, streak 0, misses 0).
+ */
+export async function startSprint(
+  scope: RepoScope,
+  startDayKey: string
+): Promise<{ state: UserStateDoc; activeDayDoc: ProgramDayDoc }> {
+  await clearStateAndDays(scope);
+
+  const db = getFirebaseDb();
+  const freshState = createInitialUserState(startDayKey, startDayKey);
+  const freshDay1 = createInitialDayDoc(1, 1, false, startDayKey);
+  const profileRef = scopedDoc(scope, 'meta', 'profile');
   const profileSnap = await getDoc(profileRef);
 
   const batch = writeBatch(db);
-  batch.delete(scopedDoc(realScope, 'meta', 'state'));
-  for (const d of daysSnap.docs) {
-    batch.delete(d.ref);
-  }
+  batch.set(scopedDoc(scope, 'meta', 'state'), freshState);
+  batch.set(scopedDoc(scope, 'days', getDayDocId(1, 1)), freshDay1);
   if (profileSnap.exists()) {
-    batch.set(profileRef, { attempt: 1 }, { merge: true });
+    batch.set(profileRef, { attempt: 1, sprintStartDate: startDayKey }, { merge: true });
   }
   await batch.commit();
+
+  return { state: freshState, activeDayDoc: freshDay1 };
+}
+
+/**
+ * Returns true if Day 1 has already been completed in the given state / days map.
+ */
+export function isDay1Completed(
+  state: UserStateDoc | null | undefined,
+  attemptDays: Record<number, ProgramDayDoc>
+): boolean {
+  if (!state) return false;
+  if (state.currentProgramDay > 1) return true;
+  if (Array.isArray(state.completedToday) && state.completedToday.includes(1)) return true;
+  const day1 = attemptDays[1];
+  if (day1 && (Boolean(day1.completedDayKey) || isProgramDayComplete(day1))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resets the active scope (real or test) back to the "not started" state (sprintStartDate: null).
+ * Allowed strictly before Day 1 is completed.
+ * Deletes meta/state and all docs in days/, preserves errors/, vocab/, stories/,
+ * speakingLogs/, submissions/, metrics/, and mocks/.
+ */
+export async function resetToNotStarted(
+  scope: RepoScope,
+  todayKey: string
+): Promise<UserStateDoc> {
+  const db = getFirebaseDb();
+  const stateRef = scopedDoc(scope, 'meta', 'state');
+  const [stateSnap, daysSnap, profileSnap] = await Promise.all([
+    getDoc(stateRef),
+    getDocs(scopedCol(scope, 'days')),
+    getDoc(scopedDoc(scope, 'meta', 'profile')),
+  ]);
+
+  if (stateSnap.exists()) {
+    const liveState = stateSnap.data() as UserStateDoc;
+    const daysMap: Record<number, ProgramDayDoc> = {};
+    for (const d of daysSnap.docs) {
+      const data = d.data() as ProgramDayDoc;
+      if (data.attempt === liveState.attempt) {
+        daysMap[data.programDay] = data;
+      }
+    }
+    if (isDay1Completed(liveState, daysMap)) {
+      throw new Error('Reset to not-started is only allowed before Day 1 is completed.');
+    }
+  }
+
+  await clearStateAndDays(scope);
+
+  const freshState = createInitialUserState(todayKey, null);
+  const batch = writeBatch(db);
+  batch.set(stateRef, freshState);
+  if (profileSnap.exists()) {
+    batch.set(scopedDoc(scope, 'meta', 'profile'), { attempt: 1, sprintStartDate: null }, { merge: true });
+  }
+  await batch.commit();
+
+  return freshState;
 }
 
 /**

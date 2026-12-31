@@ -15,7 +15,7 @@ export interface SeedProfile {
   targetVariety: string;
   timezone: string;
   dayBoundaryHour: number;
-  sprintStartDate: string;
+  sprintStartDate: string | null;
   programLengthDays: number;
   sprintLengthDays: number;
   dailyWritingMinutes: number;
@@ -212,6 +212,7 @@ export interface PendingResetNotice {
 }
 
 export interface UserStateDoc {
+  sprintStartDate: string | null; // YYYY-MM-DD when Day 1 starts, or null if not started
   currentProgramDay: number; // 1..90
   attempt: number; // starts at 1
   streak: number;
